@@ -18,6 +18,9 @@ from app.models import AdSettings, AppUser, Permission, Role
 from app.services.ad.base import AdUser, DirectoryError, NewUser, parent_dn
 
 
+DOM = 1  # id of the first AdSettings row (settings_row fixture)
+
+
 class FakeAd:
     """In-memory directory with the behaviour the provisioning flow relies on."""
 
@@ -27,6 +30,7 @@ class FakeAd:
         self.users: dict[str, dict] = {}
         self.groups = {"VPN Users": f"CN=VPN Users,OU=Groups,DC=example,DC=test"}
         self.create_calls = 0
+        self.group_writes: list[tuple[str, str]] = []
         self.fail_create: str | None = None
         self.break_class = False  # create as plain `user`, making verification fail
         self.passwords: dict[str, str] = {}
@@ -40,6 +44,40 @@ class FakeAd:
         return AdUser(guid=u["guid"], sam=u["sam"], display_name=u["display"], dn=u["dn"], upn=u["upn"],
                       enabled=u["enabled"]) if u else None
 
+    # --- profile / group management
+    def get_user(self, guid):
+        for u in self.users.values():
+            if u["guid"] == guid:
+                return AdUser(guid=guid, sam=u["sam"], display_name=u["display"], dn=u["dn"], upn=u["upn"],
+                              enabled=u["enabled"], groups=list(u["groups"]))
+        return None
+
+    def manageable_group(self, dn):
+        from app.services.ad.base import group_manageable
+
+        return group_manageable(dn, "OU=Groups,DC=example,DC=test")
+
+    def add_to_group(self, guid, group_dn):
+        self.group_writes.append(("add", group_dn))
+        for u in self.users.values():
+            if u["guid"] == guid and group_dn not in u["groups"]:
+                u["groups"].append(group_dn)
+
+    def remove_from_group(self, guid, group_dn):
+        self.group_writes.append(("remove", group_dn))
+        for u in self.users.values():
+            if u["guid"] == guid:
+                u["groups"] = [g for g in u["groups"] if g != group_dn]
+
+    def group_members(self, group_dn):
+        return [self.get_user(u["guid"]) for u in self.users.values() if group_dn in u["groups"]]
+
+    def users_with_display_prefix(self, prefix):
+        return [self.find_by_sam(u["sam"]) for u in self.users.values() if u["display"].lower().startswith(prefix.lower())]
+
+    def sams_with_prefix(self, prefix):
+        return [u["sam"] for u in self.users.values() if u["sam"].lower().startswith(prefix.lower())]
+
     def attr_exists(self, attr, value):
         key = {"sAMAccountName": "sam", "userPrincipalName": "upn", "displayName": "display"}[attr]
         return any(u[key].lower() == value.lower() for u in self.users.values())
@@ -51,6 +89,8 @@ class FakeAd:
         return any(u["dn"].lower() == f"cn={cn},{ou}".lower() for u in self.users.values())
 
     def resolve_group(self, name):
+        if name in self.groups.values():
+            return name
         return self.groups.get(name)
 
     def create_user(self, u: NewUser):
@@ -103,14 +143,14 @@ def ad():
 
 @pytest.fixture()
 def settings_row(db):
-    s = AdSettings(mode="ldap", object_class="inetOrgPerson", inetorg_validated=True, upn_suffix="example.test",
+    s = AdSettings(name="Default", is_default=True, mode="ldap", object_class="inetOrgPerson", inetorg_validated=True, upn_suffix="example.test",
                    default_ou=FakeAd.OU)
     db.add(s)
     db.commit()
     return s
 
 
-def make_user(db, name, perms=(), email=None, ou_scopes=None):
+def make_user(db, name, perms=(), email=None, ou_scopes=None, domains=None):
     role = Role(name=f"role-{name}")
     role.permissions = []
     for code in perms:
@@ -120,7 +160,9 @@ def make_user(db, name, perms=(), email=None, ou_scopes=None):
         from app.models import RoleOuScope
 
         role.ou_scopes = [RoleOuScope(ou_dn=o) for o in ou_scopes]
-    u = AppUser(username=name, email=email or f"{name}@example.test", roles=[role])
+    # Default: access to every domain that exists (tests that care about isolation pass `domains` explicitly).
+    doms = list(db.query(AdSettings).all()) if domains is None else domains
+    u = AppUser(username=name, email=email or f"{name}@example.test", roles=[role], domains=doms)
     db.add_all([role, u])
     db.commit()
     return u
@@ -135,4 +177,6 @@ def no_side_effects(monkeypatch):
     monkeypatch.setattr("app.api.requests.audit", lambda *a, **k: None)
     monkeypatch.setattr("app.services.secret_store.put", lambda key, secret, ttl=0: store.__setitem__(key, secret))
     monkeypatch.setattr("app.services.secret_store.pop", lambda key: store.pop(key, None))
+    monkeypatch.setattr("app.services.secret_store.peek", lambda key: store.get(key))
+    monkeypatch.setattr("app.services.secret_store.discard", lambda key: store.pop(key, None))
     return SimpleNamespace(secrets=store)

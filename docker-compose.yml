@@ -16,10 +16,10 @@ x-backend-env: &backend-env
   AD_MODE: ${AD_MODE:-mock}
   AD_HOSTS: ${AD_HOSTS:-}
   AD_PORT: ${AD_PORT:-636}
-  AD_BASE_DN: ${AD_BASE_DN:-DC=genexservices,DC=com}
+  AD_BASE_DN: ${AD_BASE_DN:-DC=example,DC=com}
   AD_BIND_DN: ${AD_BIND_DN:-}
   AD_BIND_PASSWORD: ${AD_BIND_PASSWORD:-}
-  AD_UPN_SUFFIX: ${AD_UPN_SUFFIX:-genexservices.com}
+  AD_UPN_SUFFIX: ${AD_UPN_SUFFIX:-example.com}
   AD_DEFAULT_OU: ${AD_DEFAULT_OU:-}
   AD_GROUPS_OU: ${AD_GROUPS_OU:-}
   AD_CA_CERT_FILE: /etc/ssl/ad/ad-ca.pem

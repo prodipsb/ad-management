@@ -4,6 +4,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { Alert, Button, Card, Checkbox, Field, Input, PageHeader, Select, Spinner } from "@/components/ui";
 import { api, fmtDate } from "@/lib/api";
+import { useDomain } from "@/lib/domain";
 
 type S = {
   mode: string; hosts: string; port: number; use_ssl: boolean; verify_cert: boolean; base_dn: string; bind_dn: string;
@@ -14,6 +15,7 @@ type S = {
 
 export default function SettingsPage() {
   const qc = useQueryClient();
+  const { domain } = useDomain();
   const q = useQuery({ queryKey: ["ad-settings"], queryFn: () => api<S>("/settings/ad") });
   const [s, setS] = useState<S | null>(null);
   const [pw, setPw] = useState("");
@@ -21,7 +23,7 @@ export default function SettingsPage() {
 
   const save = useMutation({
     mutationFn: () => api<S>("/settings/ad", { method: "PUT", body: { ...s, bind_password: pw || null } }),
-    onSuccess: (res) => { setPw(""); qc.setQueryData(["ad-settings"], res); qc.invalidateQueries({ queryKey: ["dashboard"] }); },
+    onSuccess: (res) => { setPw(""); qc.setQueryData(["ad-settings"], res); qc.invalidateQueries({ queryKey: ["dashboard"] }); qc.invalidateQueries({ queryKey: ["domains"] }); },
   });
   const test = useMutation({ mutationFn: () => api<{ ok: boolean; message: string; warning: string | null }>("/settings/ad/test", { method: "POST" }) });
 
@@ -33,7 +35,7 @@ export default function SettingsPage() {
 
   return (
     <>
-      <PageHeader title="AD settings" subtitle={`Last changed ${fmtDate(s.updated_at)}`}
+      <PageHeader title={`AD settings — ${domain?.name ?? ""}`} subtitle={`Last changed ${fmtDate(s.updated_at)}. These settings apply to this domain only; switch domain in the sidebar to edit another.`}
         actions={<>
           <Button variant="secondary" loading={test.isPending} onClick={() => test.mutate()}>Test saved settings</Button>
           <Button loading={save.isPending} onClick={() => save.mutate()}>Save</Button>
@@ -52,7 +54,7 @@ export default function SettingsPage() {
               <Select {...txt("mode")}><option value="mock">Mock (test)</option><option value="ldap">LDAP / Active Directory</option></Select>
             </Field>
             <Field label="Domain controllers" className="sm:col-span-2" hint="Comma separated; tried in order.">
-              <Input {...txt("hosts")} placeholder="dc1.genexservices.com, dc2.genexservices.com" />
+              <Input {...txt("hosts")} placeholder="dc1.example.com, dc2.example.com" />
             </Field>
             <Field label="Port"><Input {...num("port")} /></Field>
             <div className="flex flex-col justify-end gap-2 pb-1">
@@ -60,14 +62,14 @@ export default function SettingsPage() {
               <Checkbox label="Verify certificate (certs/ad-ca.pem)" checked={s.verify_cert} onChange={(v) => set("verify_cert", v)} />
             </div>
             <Field label="Base DN" className="sm:col-span-2"><Input {...txt("base_dn")} /></Field>
-            <Field label="Service account (bind DN or user@domain)" className="sm:col-span-2"><Input {...txt("bind_dn")} placeholder="svc-admgr@genexservices.com" /></Field>
+            <Field label="Service account (bind DN or user@domain)" className="sm:col-span-2"><Input {...txt("bind_dn")} placeholder="svc-admgr@example.com" /></Field>
             <Field label="Service account password" className="sm:col-span-2" hint={s.has_bind_password ? "A password is stored (encrypted). Leave empty to keep it." : "No password stored yet."}>
               <Input type="password" value={pw} onChange={(e) => setPw(e.target.value)} autoComplete="new-password" />
             </Field>
             <Field label="UPN suffix"><Input {...txt("upn_suffix")} /></Field>
             <Field label="Default OU for new users" className="sm:col-span-2"><Input {...txt("default_ou")} /></Field>
             <Field label="Groups OU" className="sm:col-span-2" hint="Only groups below this OU can be listed and assigned. Keeps built-in groups such as Domain Admins out of reach. Empty = whole domain.">
-              <Input {...txt("groups_ou")} placeholder="OU=Groups,DC=genexservices,DC=com" />
+              <Input {...txt("groups_ou")} placeholder="OU=Groups,DC=example,DC=com" />
             </Field>
           </div>
         </Card>

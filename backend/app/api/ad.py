@@ -1,13 +1,16 @@
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.core.deps import client_ip, require, require_any, user_ou_scopes
+from app.core.deps import client_ip, require, require_any, user_ou_scopes, user_permissions
+from app.core.domains import domain_for
 from app.core.security import generate_password
 from app.db import get_db
-from app.models import AppUser, UserTemplate
-from app.services.ad import directory_for, load_ad_settings
-from app.services.ad.base import DirectoryError, dn_in_scope
+from app.models import PasswordResetLog, ProvisionRequest, AppUser, UserTemplate
+from app.services.ad import directory_for
+from app.services import supervision
+from app.services.ad.base import DirectoryError, dn_in_scope, group_cn
 from app.services.ad.naming import NameResolver, NamingRules
 from app.services.audit import audit
 from app.services.provisioning import ProvisionInput, plan_user
@@ -24,13 +27,15 @@ def name_check(
     first_name: str = Query(..., max_length=128),
     last_name: str = Query(..., max_length=128),
     display_name: str = Query("", max_length=256),
+    domain_id: int | None = None,
     db: Session = Depends(get_db),
-    _=Depends(require("ad.user.namecheck")),
+    user: AppUser = Depends(require("ad.user.namecheck")),
 ):
+    s = domain_for(db, user, domain_id)
     display = display_name.strip() or f"{first_name.strip()} {last_name.strip()}".strip()
     try:
-        with directory_for(db) as d:
-            resolver = NameResolver(d, NamingRules.from_settings(load_ad_settings(db)))
+        with directory_for(db, s) as d:
+            resolver = NameResolver(d, NamingRules.from_settings(s))
             result, messages = resolver.check(first_name, last_name, display, reserve=False)
             matches = resolver.ad_display_matches(display) if display else []
     except DirectoryError as e:
@@ -47,19 +52,22 @@ def name_check(
 
 
 @router.get("/users")
-def search_users(q: str = Query(..., min_length=2, max_length=128), db: Session = Depends(get_db),
-                 _=Depends(require("ad.user.view"))):
+def search_users(q: str = Query(..., min_length=2, max_length=128), domain_id: int | None = None,
+                 db: Session = Depends(get_db), user: AppUser = Depends(require("ad.user.view"))):
+    s = domain_for(db, user, domain_id)
     try:
-        with directory_for(db) as d:
+        with directory_for(db, s) as d:
             return [u.to_dict() for u in d.search_users(q.strip(), limit=100)]
     except DirectoryError as e:
         raise _ad_error(e)
 
 
 @router.get("/users/{guid}")
-def get_user(guid: str, db: Session = Depends(get_db), _=Depends(require("ad.user.view"))):
+def get_user(guid: str, domain_id: int | None = None, db: Session = Depends(get_db),
+             user: AppUser = Depends(require("ad.user.view"))):
+    s = domain_for(db, user, domain_id)
     try:
-        with directory_for(db) as d:
+        with directory_for(db, s) as d:
             u = d.get_user(guid)
     except DirectoryError as e:
         raise _ad_error(e)
@@ -69,10 +77,12 @@ def get_user(guid: str, db: Session = Depends(get_db), _=Depends(require("ad.use
 
 
 @router.get("/ous")
-def list_ous(db: Session = Depends(get_db), user: AppUser = Depends(require_any("ad.user.view", "ad.user.create"))):
+def list_ous(domain_id: int | None = None, db: Session = Depends(get_db),
+             user: AppUser = Depends(require_any("ad.user.view", "ad.user.create"))):
+    s = domain_for(db, user, domain_id)
     scopes = user_ou_scopes(user)
     try:
-        with directory_for(db) as d:
+        with directory_for(db, s) as d:
             ous = d.list_ous()
     except DirectoryError as e:
         raise _ad_error(e)
@@ -80,10 +90,11 @@ def list_ous(db: Session = Depends(get_db), user: AppUser = Depends(require_any(
 
 
 @router.get("/groups")
-def list_groups(q: str = "", db: Session = Depends(get_db),
-                _=Depends(require_any("ad.user.view", "ad.user.create"))):
+def list_groups(q: str = "", domain_id: int | None = None, db: Session = Depends(get_db),
+                user: AppUser = Depends(require_any("ad.user.view", "ad.user.create"))):
+    s = domain_for(db, user, domain_id)
     try:
-        with directory_for(db) as d:
+        with directory_for(db, s) as d:
             return d.list_groups(q.strip(), limit=100)
     except DirectoryError as e:
         raise _ad_error(e)
@@ -111,14 +122,14 @@ class CreateUserIn(BaseModel):
 
 
 @router.post("/users")
-def create_user(body: CreateUserIn, request: Request, db: Session = Depends(get_db),
-                actor: AppUser = Depends(require("ad.user.create"))):
-    s = load_ad_settings(db)
+def create_user(body: CreateUserIn, request: Request, domain_id: int | None = None,
+                db: Session = Depends(get_db), actor: AppUser = Depends(require("ad.user.create"))):
+    s = domain_for(db, actor, domain_id)
     template = db.get(UserTemplate, body.template_id) if body.template_id else None
     if body.template_id and not template:
         raise HTTPException(400, "Template not found.")
     try:
-        with directory_for(db) as d:
+        with directory_for(db, s) as d:
             resolver = NameResolver(d, NamingRules.from_settings(s))
             check, _ = resolver.check(body.first_name, body.last_name, body.display_name, reserve=False)
             display = body.display_name.strip()
@@ -149,7 +160,7 @@ def create_user(body: CreateUserIn, request: Request, db: Session = Depends(get_
         audit(actor, "ad.user.create", "ad_user", body.display_name, {"sam": body.sam}, "failure", str(e),
               ip=client_ip(request))
         raise _ad_error(e)
-    audit(actor, "ad.user.create", "ad_user", dn, {"sam": new_user.sam, "groups": new_user.group_dns},
+    audit(actor, "ad.user.create", "ad_user", dn, {"sam": new_user.sam, "groups": new_user.group_dns, "domain": s.name},
           ip=client_ip(request))
     return {
         "dn": dn,
@@ -162,9 +173,11 @@ def create_user(body: CreateUserIn, request: Request, db: Session = Depends(get_
     }
 
 
-def _user_action(guid: str, db: Session, actor: AppUser, request: Request, action: str, fn) -> dict:
+def _user_action(guid: str, db: Session, actor: AppUser, request: Request, action: str, fn,
+                 domain_id: int | None = None) -> dict:
+    s = domain_for(db, actor, domain_id)
     try:
-        with directory_for(db) as d:
+        with directory_for(db, s) as d:
             u = d.get_user(guid)
             if not u:
                 raise HTTPException(404, "User not found.")
@@ -179,22 +192,131 @@ def _user_action(guid: str, db: Session, actor: AppUser, request: Request, actio
     return {"user": updated.to_dict() if updated else None, **extra}
 
 
+def _load_in_scope(d, guid: str, actor: AppUser):
+    u = d.get_user(guid)
+    if not u:
+        raise HTTPException(404, "User not found.")
+    if not dn_in_scope(u.dn, user_ou_scopes(actor)):
+        raise HTTPException(403, "This user is outside your allowed OUs.")
+    return u
+
+
+def _groups_out(d, u) -> list[dict]:
+    return [{"dn": g, "name": group_cn(g), "manageable": d.manageable_group(g)} for g in sorted(u.groups, key=str.lower)]
+
+
+@router.get("/users/{guid}/profile")
+def profile(guid: str, domain_id: int | None = None, db: Session = Depends(get_db),
+            user: AppUser = Depends(require("ad.user.view"))):
+    """One employee: live AD data plus what this application knows about them. Each section is only included
+    when the caller holds the permission for that data."""
+    s = domain_for(db, user, domain_id)
+    try:
+        with directory_for(db, s) as d:
+            u = _load_in_scope(d, guid, user)
+            groups = _groups_out(d, u)
+    except DirectoryError as e:
+        raise _ad_error(e)
+    perms = user_permissions(user)
+    out: dict = {"user": u.to_dict(), "groups": groups, "can_manage_groups": "ad.group.manage" in perms,
+                 "domain": s.name, "supervisor": None, "requests": None, "resets": None}
+    if "supervisor.view" in perms:
+        cur = supervision.current_for_employee(db, s.id, u.sam)
+        if cur and (cur.supervisor_id == user.id or perms & {"supervisor.manage", "audit.view"}):
+            sup = db.get(AppUser, cur.supervisor_id)
+            out["supervisor"] = {"username": sup.username if sup else "", "since": cur.effective_from}
+    if "request.view" in perms:
+        out["requests"] = [{"id": r.id, "status": r.status, "created_at": r.created_at}
+                           for r in db.scalars(select(ProvisionRequest).where(
+                               ProvisionRequest.domain_id == s.id, ProvisionRequest.ad_guid == u.guid)
+                               .order_by(ProvisionRequest.id.desc()).limit(5))]
+    if "audit.view" in perms:
+        out["resets"] = [{"at": r.created_at, "by": r.requester_name, "scope": r.scope, "result": r.reset_result,
+                          "delivery": r.delivery_result}
+                         for r in db.scalars(select(PasswordResetLog).where(
+                             PasswordResetLog.domain_id == s.id, PasswordResetLog.target_guid == u.guid)
+                             .order_by(PasswordResetLog.id.desc()).limit(5))]
+    return out
+
+
+class GroupIn(BaseModel):
+    group_dn: str = Field(min_length=3, max_length=512)
+
+
+def _change_group(guid: str, group_dn: str, add: bool, request: Request, db: Session, actor: AppUser,
+                  domain_id: int | None) -> dict:
+    s = domain_for(db, actor, domain_id)
+    action = "ad.group.add_member" if add else "ad.group.remove_member"
+    try:
+        with directory_for(db, s) as d:
+            u = _load_in_scope(d, guid, actor)
+            if not d.manageable_group(group_dn):
+                raise HTTPException(403, "This group cannot be changed from here: it is outside the groups OU "
+                                         "configured for this domain, or it is an administrative group.")
+            if add and not d.resolve_group(group_dn):
+                raise HTTPException(404, "Group not found.")
+            member = group_dn.lower() in [g.lower() for g in u.groups]
+            if add != member:  # already in the wanted state: nothing to write
+                (d.add_to_group if add else d.remove_from_group)(guid, group_dn)
+            updated = d.get_user(guid)
+            groups = _groups_out(d, updated) if updated else []
+    except DirectoryError as e:
+        audit(actor, action, "ad_user", guid, {"group": group_dn, "domain": s.name}, "failure", str(e),
+              ip=client_ip(request))
+        raise _ad_error(e)
+    audit(actor, action, "ad_user", u.dn, {"group": group_dn, "sam": u.sam, "domain": s.name,
+                                           "changed": add != member}, ip=client_ip(request))
+    return {"groups": groups, "changed": add != member}
+
+
+@router.post("/users/{guid}/groups")
+def add_to_group(guid: str, body: GroupIn, request: Request, domain_id: int | None = None,
+                 db: Session = Depends(get_db), actor: AppUser = Depends(require("ad.group.manage"))):
+    return _change_group(guid, body.group_dn.strip(), True, request, db, actor, domain_id)
+
+
+@router.delete("/users/{guid}/groups")
+def remove_from_group(guid: str, request: Request, group_dn: str = Query(..., max_length=512),
+                      domain_id: int | None = None, db: Session = Depends(get_db),
+                      actor: AppUser = Depends(require("ad.group.manage"))):
+    return _change_group(guid, group_dn.strip(), False, request, db, actor, domain_id)
+
+
+@router.get("/group-members")
+def group_members(group_dn: str = Query(..., max_length=512), domain_id: int | None = None,
+                  db: Session = Depends(get_db), user: AppUser = Depends(require("ad.user.view"))):
+    s = domain_for(db, user, domain_id)
+    scopes = user_ou_scopes(user)
+    try:
+        with directory_for(db, s) as d:
+            dn = d.resolve_group(group_dn)
+            if not dn:
+                raise HTTPException(404, "Group not found.")
+            members = [m for m in d.group_members(dn) if dn_in_scope(m.dn, scopes)]
+            manageable = d.manageable_group(dn)
+    except DirectoryError as e:
+        raise _ad_error(e)
+    return {"group": {"dn": dn, "name": group_cn(dn), "manageable": manageable},
+            "members": [{"guid": m.guid, "sam": m.sam, "display_name": m.display_name, "enabled": m.enabled,
+                         "department": m.department} for m in sorted(members, key=lambda m: m.display_name.lower())]}
+
+
 @router.post("/users/{guid}/enable")
-def enable_user(guid: str, request: Request, db: Session = Depends(get_db),
+def enable_user(guid: str, request: Request, domain_id: int | None = None, db: Session = Depends(get_db),
                 actor: AppUser = Depends(require("ad.user.enable_disable"))):
-    return _user_action(guid, db, actor, request, "ad.user.enable", lambda d: d.set_enabled(guid, True))
+    return _user_action(guid, db, actor, request, "ad.user.enable", lambda d: d.set_enabled(guid, True), domain_id)
 
 
 @router.post("/users/{guid}/disable")
-def disable_user(guid: str, request: Request, db: Session = Depends(get_db),
+def disable_user(guid: str, request: Request, domain_id: int | None = None, db: Session = Depends(get_db),
                  actor: AppUser = Depends(require("ad.user.enable_disable"))):
-    return _user_action(guid, db, actor, request, "ad.user.disable", lambda d: d.set_enabled(guid, False))
+    return _user_action(guid, db, actor, request, "ad.user.disable", lambda d: d.set_enabled(guid, False), domain_id)
 
 
 @router.post("/users/{guid}/unlock")
-def unlock_user(guid: str, request: Request, db: Session = Depends(get_db),
+def unlock_user(guid: str, request: Request, domain_id: int | None = None, db: Session = Depends(get_db),
                 actor: AppUser = Depends(require("ad.user.unlock"))):
-    return _user_action(guid, db, actor, request, "ad.user.unlock", lambda d: d.unlock(guid))
+    return _user_action(guid, db, actor, request, "ad.user.unlock", lambda d: d.unlock(guid), domain_id)
 
 
 class ResetPasswordIn(BaseModel):
@@ -203,7 +325,8 @@ class ResetPasswordIn(BaseModel):
 
 
 @router.post("/users/{guid}/reset-password")
-def reset_password(guid: str, body: ResetPasswordIn, request: Request, db: Session = Depends(get_db),
+def reset_password(guid: str, body: ResetPasswordIn, request: Request, domain_id: int | None = None,
+                   db: Session = Depends(get_db),
                    actor: AppUser = Depends(require("ad.user.reset_password"))):
     password = body.password or generate_password()
 
@@ -211,4 +334,4 @@ def reset_password(guid: str, body: ResetPasswordIn, request: Request, db: Sessi
         d.reset_password(guid, password, body.must_change_password)
         return {"password": None if body.password else password}
 
-    return _user_action(guid, db, actor, request, "ad.user.reset_password", do)
+    return _user_action(guid, db, actor, request, "ad.user.reset_password", do, domain_id)

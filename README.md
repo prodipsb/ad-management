@@ -64,16 +64,10 @@ The container runs `privileged` (Samba keeps NT ACLs in security xattrs). Lab on
 
 ## Going to production
 
-Use a separate install on the production server, not the laptop copy:
-
-1. Copy the project **without** `.env` and without any Docker volumes.
-2. Create a new `.env` from `.env.example`: new secrets, new admin password, **no `COMPOSE_FILE` line** and no
-   `LAB_*` values. Set `AD_MODE=ldap`, `AD_HOSTS=dc1.genexservices.com`, `AD_BASE_DN`, `AD_BIND_DN`
-   (`genexservices\svc-admgr`), `AD_BIND_PASSWORD`, `AD_UPN_SUFFIX`, `AD_DEFAULT_OU`, `AD_GROUPS_OU`.
-3. Put the real CA certificate at `certs/ad-ca.pem`. If the server cannot resolve `dc1.genexservices.com`, add
-   `extra_hosts: ["dc1.genexservices.com:172.23.28.50"]` to `backend` and `worker`.
-4. `docker compose up -d --build`, sign in, **Test saved settings**, run a Check-only import, create one user in a
-   test OU, then put HTTPS in front and set `COOKIE_SECURE=true`.
+Use a separate install on the production server, not the laptop copy. The full procedure (preflight, generated
+secrets, HTTPS, first start, upgrades, backup and restore) is in [docs/deployment.md](docs/deployment.md); security
+properties, secret handling and the threat model are in [docs/security.md](docs/security.md); backups in
+[docs/backup-restore.md](docs/backup-restore.md).
 
 ## Roles
 
@@ -157,8 +151,96 @@ e-mail via SMTP (`SMTP_*` in `.env`) and is never stored, logged or returned.
 
 Tests: `docker compose exec backend python -m pytest -q`.
 
+### Multiple domains
+Every AD domain is a row in `ad_settings` (name, connection, naming rules, OU defaults) and has **its own**
+`inetOrgPerson` write release: a new domain can never create accounts until its checklist has been confirmed.
+Provisioning requests, bulk imports, supervisor mappings and password-reset logs each belong to one domain, and
+login-name uniqueness is checked per domain.
+
+- **Access:** a user works only in the domains ticked on their account (Admin → App users). The permission
+  `domain.manage` (Admin has it) sees all domains and may add, rename, disable, make default, or remove them.
+  The server answers "not found" for a domain or request outside the caller's access, so ids cannot be probed.
+- **Switching:** the sidebar shows a domain switcher when you have more than one; the choice is sent as `domain_id`
+  and re-checked on every call. Requests, imports and resets keep the domain they were created in.
+- **Disabling vs removing:** a disabled domain is refused for all work but keeps its history. Removal is only
+  possible while nothing (requests, imports, supervisors, resets) references it.
+- **Upgrade:** the migration turns the existing settings row into the default domain named `Default`, assigns all
+  existing records to it and gives every existing user access to it. Rename it under Admin → Domains.
+- **App sign-in with an AD password** (`auth_source = ad`) authenticates against the default domain.
+- **Audit log:** only some entries (direct account creation, validation, settings and domain changes) record the
+  domain so far; workflow steps can be traced through their request, which has a domain. The audit page cannot yet be
+  filtered by domain and the dashboard's audit-derived counters are still installation-wide.
+- **Test directory (mock mode):** several mock domains share one table, separated by their base DN.
+
+### Directory sync
+Per domain, the worker reads every user and group from AD into a local snapshot (read-only towards AD) and keeps
+a history of every run: who or what started it, counts of users added/changed/removed, groups added/removed, and a
+list of what changed (enabled/disabled, locked, moved, group membership; capped at 500 entries per run, counters exact).
+
+- **Schedule:** Directory sync page → "Sync automatically" and an interval (5 min to 7 days). The worker checks
+  every minute. **Sync now** starts a manual run. Only one run per domain at a time; a run that stays "running" for
+  2 hours is treated as dead.
+- **Safety:** a run applies in one transaction and only after AD answered completely. If it would mark more than
+  half of the known users as removed (or AD returns none), it is refused and recorded as failed, because that
+  points at a wrong base DN or a partial answer. A user with `sync.manage` can force the next run.
+- **Removed accounts** are kept and flagged, never deleted, so history survives; they come back as "restored".
+- **Permissions:** `sync.view` (history and the synchronised users, limited to the viewer's OU scope; scoped roles
+  do not get the per-person change list) and `sync.manage` (run now, schedule). Existing roles are not changed on
+  upgrade: grant them under Admin → Roles. New installs give `sync.view` to SOC, Monitoring and Auditor.
+- The snapshot covers the whole base DN, so built-in accounts (Administrator, Guest) appear in it.
+
+### Monitoring and reports
+**Monitoring** (per domain) lists findings with a severity and a link to the report behind each: sync never run /
+failed / out of date, enabled privileged accounts (Domain Admins etc.), enabled accounts with no sign-in for N days
+(30–365, default 90), locked accounts, accounts that never signed in, failed provisioning requests, requests idle
+over 7 days, and, for people who may view the audit log, failed application sign-ins, locked application accounts and
+failed password resets in the last 24 h (these three are application-wide, not per domain).
+
+**Reports** (users, stale accounts, never signed in, privileged accounts, group membership, provisioning requests
+with who confirmed/approved/provisioned, password resets, sync history, supervisor mappings) show a 200-row preview
+and export to CSV, Excel and PDF (PDF: first 2,000 rows; all formats cap at 50,000 rows).
+
+- Directory-based reports read the **last sync**, not live AD, and say when that was. `lastLogonTimestamp` in AD is
+  only replicated every ~14 days, so "days since sign-in" can be that much too high; keep thresholds well above it.
+- Each report needs its own data permission on top of `report.view` (e.g. `request.view` for provisioning requests,
+  `audit.view` for password resets). Exporting needs `report.export` and is written to the audit log. A report the
+  caller may not run answers "not found". User reports are limited to the caller's OU scope.
+- Cells starting with `= + - @` are prefixed with `'` so exports cannot carry spreadsheet formulas. Reset reports
+  never contain passwords.
+- New installs give `monitoring.view` to IT Admin, SOC, Monitoring and Auditor, and `report.view`/`report.export`
+  to Monitoring and Auditor (IT Admin: view only). Existing roles are not changed on upgrade.
+- Windows security events and e-mail alerts are optional and collected by the worker: see **Alerts** below.
+  There is no webhook/SIEM output yet.
+
+### Employee profile and group management
+Find users → open a person for a profile: live AD attributes, groups, and (only where the viewer holds the
+permission) their supervisor, provisioning requests and recent password resets. The **Groups** page lists groups
+and their direct members (nested groups are not expanded).
+
+- Adding or removing a member needs `ad.group.manage`, the person must be inside the caller's OU scope, and the
+  domain must be one the caller may use. Each change is read back, is idempotent, and is audited with the domain.
+- **Guard rails:** only groups *below the domain's configured groups OU* can be changed, and administrative groups
+  (Domain Admins, Enterprise Admins, Schema Admins, Administrators, operators, DnsAdmins, Domain Controllers and
+  similar) are refused even if they sit inside it. Such groups show as read-only. If the groups OU is left empty the
+  whole domain counts as "below it", so keep it set (Admin → AD settings); the administrative-group list still applies.
+- Existing roles are not changed on upgrade: grant `ad.group.manage` under Admin → Roles (new installs: IT Admin).
+
+### Windows PowerShell worker (optional)
+Per domain, AD writes can run on a Windows host instead of in the backend: a PowerShell agent pulls jobs over HTTPS,
+creates accounts with `New-ADObject -Type inetOrgPerson`, and enforces its own OU/group/class limits. Manage workers
+under Admin → AD workers (permission `worker.manage`; grant it to roles on an existing install). Files are in
+`worker/windows/`; setup, protocol and limits are in [docs/worker.md](docs/worker.md).
+
+### Windows security events and alerts (optional)
+The worker can read lockouts, failed logons, account changes and group changes from the DCs; the backend turns them
+into alerts (lockout bursts, password spray, privileged-group changes, unexpected account creation, collector
+failures) shown under **Alerts** and e-mailed once for high/medium. Off by default, per domain; collected events are a
+fixed allow-list. Details, set-up and limits: [docs/alerts.md](docs/alerts.md). Permissions `alert.view` / `alert.manage`
+are not added to existing roles on upgrade.
+
 ### Known gaps against the brief
-Single domain only (multi-domain model not built yet); AD writes use LDAPS from the backend, not a Windows PowerShell worker;
-no scheduled sync/monitoring/reports yet; no MFA enforcement for privileged roles. The previous `ad.import.create` bulk
+AD writes use LDAPS from the backend unless a domain is switched to the optional Windows PowerShell worker
+(see below; not yet validated on a real Windows domain controller);
+no webhook/SIEM alert output; no group creation/deletion or nested-group view; no MFA enforcement for privileged roles. The previous `ad.import.create` bulk
 creation path still exists for roles that hold it and bypasses the approval workflow: remove that permission from roles
 other than Admin once the workflow is adopted. Existing databases keep their old `Supervisor` role permissions.

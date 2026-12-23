@@ -7,6 +7,7 @@ PERMISSIONS: list[tuple[str, str, str]] = [
     ("ad.user.create", "AD users", "Create AD users one at a time"),
     ("ad.user.enable_disable", "AD users", "Enable and disable AD accounts"),
     ("ad.user.reset_password", "AD users", "Reset AD user passwords"),
+    ("ad.group.manage", "AD users", "Add and remove users to/from groups below the configured groups OU"),
     ("ad.user.unlock", "AD users", "Unlock locked AD accounts"),
     ("ad.import.check", "Bulk import", "Run bulk name/login checks from CSV/Excel"),
     ("ad.import.create", "Bulk import", "Bulk create AD users from CSV/Excel"),
@@ -15,6 +16,7 @@ PERMISSIONS: list[tuple[str, str, str]] = [
     ("rbac.user.manage", "Administration", "Manage application users"),
     ("rbac.role.manage", "Administration", "Manage roles, permissions and OU scopes"),
     ("settings.manage", "Administration", "Manage AD connection and naming rules"),
+    ("domain.manage", "Administration", "Add, disable and remove AD domains; grant users access to domains"),
     ("audit.view", "Audit", "View and export the audit log"),
     # Provisioning workflow (each step belongs to a different role)
     ("request.create", "Provisioning workflow", "Upload employee files / create provisioning requests (Production Team)"),
@@ -24,6 +26,16 @@ PERMISSIONS: list[tuple[str, str, str]] = [
     ("request.approve", "Provisioning workflow", "Approve or reject an exact suggestion version (Production Approver)"),
     ("request.provision", "Provisioning workflow", "Provision approved requests in AD (IT Admin)"),
     ("ad.validation.manage", "Administration", "Run the inetOrgPerson validation checklist and release production writes"),
+    # Directory synchronisation
+    ("worker.manage", "Administration", "Register, rotate and disable PowerShell workers; switch a domain's write mode"),
+    ("alert.view", "Alerts", "View security alerts and the Windows events behind them"),
+    ("alert.manage", "Alerts", "Acknowledge/resolve alerts; change recipients, thresholds and event collection"),
+    ("sync.view", "Directory sync", "View sync history and the synchronised directory"),
+    ("sync.manage", "Directory sync", "Run a sync now and change the sync schedule"),
+    # Monitoring and reports
+    ("monitoring.view", "Monitoring", "View the monitoring overview and findings"),
+    ("report.view", "Reports", "Run reports on screen (each report also needs the permission for its data)"),
+    ("report.export", "Reports", "Download reports as CSV, Excel or PDF"),
     # Supervisors and password reset
     ("supervisor.manage", "Supervisors", "Assign and reassign employees to supervisors"),
     ("supervisor.view", "Supervisors", "Search supervisor/employee mappings and history"),
@@ -43,12 +55,13 @@ DEFAULT_ROLES: dict[str, tuple[str, list[str]]] = {
     ),
     "IT Admin": (
         "Provisions approved requests and performs authorised AD operations",
-        ["ad.user.view", "ad.user.namecheck", "ad.user.enable_disable", "ad.user.unlock", "request.view",
-         "request.provision", "supervisor.view", "supervisor.manage"],
+        ["ad.user.view", "ad.user.namecheck", "ad.user.enable_disable", "ad.user.unlock", "ad.group.manage", "request.view",
+         "request.provision", "supervisor.view", "supervisor.manage", "sync.view", "sync.manage", "monitoring.view", "report.view", "alert.view"],
     ),
     "SOC": (
         "Reviews and edits naming suggestions",
-        ["ad.user.view", "ad.user.namecheck", "request.view", "request.soc_edit"],
+        ["ad.user.view", "ad.user.namecheck", "request.view", "request.soc_edit", "sync.view", "monitoring.view",
+         "alert.view", "alert.manage"],
     ),
     "Production Team": (
         "Uploads employee files and confirms the final suggestion",
@@ -60,11 +73,13 @@ DEFAULT_ROLES: dict[str, tuple[str, list[str]]] = {
     ),
     "Monitoring Team": (
         "Scoped monitoring and password resets (restrict with OU scopes)",
-        ["ad.user.view", "password.reset.monitoring", "supervisor.view"],
+        ["ad.user.view", "password.reset.monitoring", "supervisor.view", "sync.view", "monitoring.view",
+         "report.view", "report.export"],
     ),
     "Auditor": (
         "Read-only access to audit and requests",
-        ["audit.view", "request.view", "supervisor.view"],
+        ["audit.view", "request.view", "supervisor.view", "sync.view", "monitoring.view", "report.view",
+         "report.export", "alert.view"],
     ),
     "Manager": (
         "Checks names, reviews imports and audit history",

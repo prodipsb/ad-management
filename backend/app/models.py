@@ -33,6 +33,13 @@ role_permissions = Table(
     Column("permission_id", ForeignKey("permissions.id", ondelete="CASCADE"), primary_key=True),
 )
 
+user_domains = Table(
+    "user_domains",
+    Base.metadata,
+    Column("user_id", ForeignKey("app_users.id", ondelete="CASCADE"), primary_key=True),
+    Column("domain_id", ForeignKey("ad_settings.id", ondelete="CASCADE"), primary_key=True),
+)
+
 
 class AppUser(Base):
     __tablename__ = "app_users"
@@ -54,6 +61,8 @@ class AppUser(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now(), onupdate=func.now())
 
     roles: Mapped[list["Role"]] = relationship(secondary=user_roles, lazy="selectin", back_populates="users")
+    # Domains this user may work in (users with `domain.manage` implicitly see all of them).
+    domains: Mapped[list["AdSettings"]] = relationship(secondary=user_domains, lazy="selectin")
 
 
 class Role(Base):
@@ -109,6 +118,10 @@ class AdSettings(Base):
     __tablename__ = "ad_settings"
 
     id: Mapped[int] = mapped_column(primary_key=True)
+    # One row per managed AD domain. Everything else below is that domain's connection/naming configuration.
+    name: Mapped[str] = mapped_column(String(64), unique=True, default="default")
+    is_default: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, server_default="1")
     mode: Mapped[str] = mapped_column(String(16), default="mock")  # mock | ldap
     hosts: Mapped[str] = mapped_column(Text, default="")  # comma separated
     port: Mapped[int] = mapped_column(Integer, default=636)
@@ -133,6 +146,16 @@ class AdSettings(Base):
     inetorg_validated: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
     inetorg_validated_by: Mapped[str] = mapped_column(String(64), default="", server_default="")
     inetorg_validated_at: Mapped[datetime | None] = mapped_column(DateTime)
+    # Directory synchronisation schedule (history lives in sync_runs)
+    sync_enabled: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
+    sync_interval_minutes: Mapped[int] = mapped_column(Integer, default=60, server_default="60")
+    # Where AD writes run: "ldap" = this backend over LDAPS, "worker" = a Windows PowerShell worker (pull-based)
+    write_mode: Mapped[str] = mapped_column(String(16), default="ldap", server_default="ldap")
+    # Windows security events (collected by the worker) and the alerts derived from them
+    event_collection: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
+    alert_emails: Mapped[str] = mapped_column(Text, default="")  # comma separated recipients
+    alert_expected_actors: Mapped[str] = mapped_column(Text, default="")  # who may create accounts (comma separated)
+    alert_config: Mapped[dict | None] = mapped_column(JSON)  # per-rule overrides {rule: {enabled, threshold, window_minutes}}
     display_max_suffix: Mapped[int] = mapped_column(Integer, default=9999)
     login_max_suffix: Mapped[int] = mapped_column(Integer, default=999)
     updated_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now(), onupdate=func.now())
@@ -156,6 +179,7 @@ class ImportJob(Base):
     __tablename__ = "import_jobs"
 
     id: Mapped[int] = mapped_column(primary_key=True)
+    domain_id: Mapped[int] = mapped_column(ForeignKey("ad_settings.id", ondelete="RESTRICT"), index=True)
     mode: Mapped[str] = mapped_column(String(16))  # check | create
     uploaded_by: Mapped[int | None] = mapped_column(ForeignKey("app_users.id", ondelete="SET NULL"), index=True)
     uploaded_by_name: Mapped[str] = mapped_column(String(64), default="")
@@ -216,7 +240,7 @@ class MockAdUser(Base):
 
     id: Mapped[int] = mapped_column(primary_key=True)
     object_guid: Mapped[str] = mapped_column(String(36), unique=True)
-    sam: Mapped[str] = mapped_column(String(20), unique=True)
+    sam: Mapped[str] = mapped_column(String(20), index=True)  # unique per domain (checked in code)
     display_name: Mapped[str] = mapped_column(String(256), index=True)
     cn: Mapped[str] = mapped_column(String(256))
     given_name: Mapped[str] = mapped_column(String(128), default="")
@@ -241,6 +265,7 @@ class ProvisionRequest(Base):
     __tablename__ = "provision_requests"
 
     id: Mapped[int] = mapped_column(primary_key=True)
+    domain_id: Mapped[int] = mapped_column(ForeignKey("ad_settings.id", ondelete="RESTRICT"), index=True)
     batch_ref: Mapped[str] = mapped_column(String(64), default="", index=True)
     first_name: Mapped[str] = mapped_column(String(128))
     last_name: Mapped[str] = mapped_column(String(128))
@@ -325,6 +350,7 @@ class SupervisorAssignment(Base):
     __tablename__ = "supervisor_assignments"
 
     id: Mapped[int] = mapped_column(primary_key=True)
+    domain_id: Mapped[int] = mapped_column(ForeignKey("ad_settings.id", ondelete="RESTRICT"), index=True)
     employee_sam: Mapped[str] = mapped_column(String(20), index=True)
     employee_name: Mapped[str] = mapped_column(String(256), default="")
     employee_guid: Mapped[str | None] = mapped_column(String(36))
@@ -341,6 +367,7 @@ class PasswordResetLog(Base):
     __tablename__ = "password_resets"
 
     id: Mapped[int] = mapped_column(primary_key=True)
+    domain_id: Mapped[int] = mapped_column(ForeignKey("ad_settings.id", ondelete="RESTRICT"), index=True)
     requester_id: Mapped[int | None] = mapped_column(Integer, index=True)
     requester_name: Mapped[str] = mapped_column(String(64), default="")
     scope: Mapped[str] = mapped_column(String(16), default="supervisor")  # supervisor | monitoring
@@ -351,3 +378,154 @@ class PasswordResetLog(Base):
     delivery_result: Mapped[str] = mapped_column(String(16), default="pending")  # sent | failed | skipped
     error: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now(), index=True)
+
+
+# ---------------------------------------------------------------------------
+# Directory synchronisation: a read-only snapshot of each domain and the history of how it was built
+# ---------------------------------------------------------------------------
+class DirectoryUser(Base):
+    __tablename__ = "directory_users"
+    __table_args__ = (UniqueConstraint("domain_id", "guid", name="uq_dirusers_domain_guid"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    domain_id: Mapped[int] = mapped_column(ForeignKey("ad_settings.id", ondelete="CASCADE"), index=True)
+    guid: Mapped[str] = mapped_column(String(36))
+    sam: Mapped[str] = mapped_column(String(64), index=True)
+    display_name: Mapped[str] = mapped_column(String(256), default="", index=True)
+    dn: Mapped[str] = mapped_column(String(512), default="")
+    upn: Mapped[str] = mapped_column(String(256), default="")
+    mail: Mapped[str] = mapped_column(String(256), default="")
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    locked: Mapped[bool] = mapped_column(Boolean, default=False)
+    department: Mapped[str] = mapped_column(String(256), default="")
+    title: Mapped[str] = mapped_column(String(256), default="")
+    company: Mapped[str] = mapped_column(String(256), default="")
+    employee_id: Mapped[str] = mapped_column(String(64), default="")
+    groups: Mapped[list] = mapped_column(JSON, default=list)
+    when_created: Mapped[datetime | None] = mapped_column(DateTime)
+    last_logon: Mapped[datetime | None] = mapped_column(DateTime)
+    first_seen_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
+    last_seen_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime, index=True)  # gone from AD at the last sync
+
+
+class DirectoryGroup(Base):
+    __tablename__ = "directory_groups"
+    __table_args__ = (UniqueConstraint("domain_id", "dn", name="uq_dirgroups_domain_dn"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    domain_id: Mapped[int] = mapped_column(ForeignKey("ad_settings.id", ondelete="CASCADE"), index=True)
+    dn: Mapped[str] = mapped_column(String(512))
+    name: Mapped[str] = mapped_column(String(256), default="")
+    last_seen_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime)
+
+
+class SyncRun(Base):
+    __tablename__ = "sync_runs"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    domain_id: Mapped[int] = mapped_column(ForeignKey("ad_settings.id", ondelete="CASCADE"), index=True)
+    trigger: Mapped[str] = mapped_column(String(16), default="manual")  # manual | scheduled
+    started_by: Mapped[str] = mapped_column(String(64), default="")
+    force: Mapped[bool] = mapped_column(Boolean, default=False)  # skip the mass-removal guard
+    status: Mapped[str] = mapped_column(String(16), default="queued")  # queued | running | success | failed
+    started_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now(), index=True)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime)
+    users_seen: Mapped[int] = mapped_column(Integer, default=0)
+    users_added: Mapped[int] = mapped_column(Integer, default=0)
+    users_changed: Mapped[int] = mapped_column(Integer, default=0)
+    users_removed: Mapped[int] = mapped_column(Integer, default=0)
+    groups_seen: Mapped[int] = mapped_column(Integer, default=0)
+    groups_added: Mapped[int] = mapped_column(Integer, default=0)
+    groups_removed: Mapped[int] = mapped_column(Integer, default=0)
+    changes: Mapped[list] = mapped_column(JSON, default=list)  # capped list of what changed
+    changes_total: Mapped[int] = mapped_column(Integer, default=0)
+    error: Mapped[str | None] = mapped_column(Text)
+
+
+class AdWorker(Base):
+    """A Windows worker allowed to claim AD jobs for exactly one domain. Only a hash of its token is stored."""
+
+    __tablename__ = "ad_workers"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(64), unique=True)
+    domain_id: Mapped[int] = mapped_column(ForeignKey("ad_settings.id", ondelete="CASCADE"), index=True)
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True)
+    token_hint: Mapped[str] = mapped_column(String(8), default="")  # last chars, to tell tokens apart
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, server_default="1")
+    last_seen_at: Mapped[datetime | None] = mapped_column(DateTime)
+    last_seen_ip: Mapped[str] = mapped_column(String(64), default="", server_default="")
+    version: Mapped[str] = mapped_column(String(32), default="", server_default="")
+    events_polled_at: Mapped[datetime | None] = mapped_column(DateTime)  # last time its event collector reported in
+    events_error: Mapped[str] = mapped_column(String(300), default="", server_default="")
+    host: Mapped[str] = mapped_column(String(128), default="", server_default="")
+    created_by: Mapped[str] = mapped_column(String(64), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
+
+
+class AdJob(Base):
+    """One AD write handed to a worker. The payload never holds a password (see secret_store)."""
+
+    __tablename__ = "ad_jobs"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    domain_id: Mapped[int] = mapped_column(ForeignKey("ad_settings.id", ondelete="CASCADE"), index=True)
+    op: Mapped[str] = mapped_column(String(32))
+    payload: Mapped[dict] = mapped_column(JSON, default=dict)
+    has_secret: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
+    # queued -> claimed -> done | failed ; queued -> expired (nobody picked it up in time)
+    status: Mapped[str] = mapped_column(String(16), default="queued", index=True)
+    claimed_by: Mapped[int | None] = mapped_column(ForeignKey("ad_workers.id", ondelete="SET NULL"))
+    claimed_at: Mapped[datetime | None] = mapped_column(DateTime)
+    result: Mapped[dict | None] = mapped_column(JSON)
+    error: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now(), index=True)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime)
+
+
+class SecurityEvent(Base):
+    """A Windows security event reported by a worker. Only an allow-listed set of event ids is ever stored."""
+
+    __tablename__ = "security_events"
+    __table_args__ = (UniqueConstraint("domain_id", "source_host", "record_id", name="uq_secevents_source_record"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    domain_id: Mapped[int] = mapped_column(ForeignKey("ad_settings.id", ondelete="CASCADE"), index=True)
+    source_host: Mapped[str] = mapped_column(String(128))
+    record_id: Mapped[int] = mapped_column(BigInteger)
+    event_id: Mapped[int] = mapped_column(Integer, index=True)
+    occurred_at: Mapped[datetime] = mapped_column(DateTime, index=True)
+    actor: Mapped[str] = mapped_column(String(128), default="", server_default="")
+    target: Mapped[str] = mapped_column(String(128), default="", server_default="", index=True)
+    group_name: Mapped[str] = mapped_column(String(256), default="", server_default="")
+    member_dn: Mapped[str] = mapped_column(String(512), default="", server_default="")
+    source_ip: Mapped[str] = mapped_column(String(64), default="", server_default="")
+    workstation: Mapped[str] = mapped_column(String(128), default="", server_default="")
+    detail: Mapped[str] = mapped_column(String(256), default="", server_default="")
+    received_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
+
+
+class Alert(Base):
+    """One condition worth a person's attention. `fingerprint` collapses repeats into a single open alert."""
+
+    __tablename__ = "alerts"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    domain_id: Mapped[int] = mapped_column(ForeignKey("ad_settings.id", ondelete="CASCADE"), index=True)
+    rule: Mapped[str] = mapped_column(String(48), index=True)
+    severity: Mapped[str] = mapped_column(String(8))  # high | medium | low
+    title: Mapped[str] = mapped_column(String(256))
+    detail: Mapped[str] = mapped_column(Text, default="")
+    subject: Mapped[str] = mapped_column(String(256), default="", server_default="")
+    fingerprint: Mapped[str] = mapped_column(String(300), index=True)
+    status: Mapped[str] = mapped_column(String(16), default="open", index=True)  # open | acknowledged | resolved
+    occurrences: Mapped[int] = mapped_column(Integer, default=1)
+    first_seen_at: Mapped[datetime] = mapped_column(DateTime)
+    last_seen_at: Mapped[datetime] = mapped_column(DateTime)
+    notified_at: Mapped[datetime | None] = mapped_column(DateTime)
+    notify_attempts: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    handled_by: Mapped[str] = mapped_column(String(64), default="", server_default="")
+    handled_at: Mapped[datetime | None] = mapped_column(DateTime)
+    note: Mapped[str] = mapped_column(String(500), default="", server_default="")

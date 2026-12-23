@@ -58,6 +58,6 @@ in details such as password policy and replication.
 
 ## Still open (need the real environment)
 
-* Which domain(s) are production: `itserviqbd.com`, `genexservices.com`, or both (the app is still single-domain, see README).
+* Which domain(s) are production. The app is multi-domain and every domain has its own release gate, so run this checklist once per production domain (Admin → Domains, then switch to it).
 * Whether production policy honours `pwdLastSet=0` exactly as in the lab.
 * Whether `Get-ADUser` returns accounts created this way in the operator's tooling (manual check 1-4).

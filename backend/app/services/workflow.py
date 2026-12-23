@@ -79,7 +79,8 @@ def db_conflicts(db: Session, req: ProvisionRequest, v: SuggestionVersion) -> li
         select(ProvisionRequest, SuggestionVersion)
         .join(SuggestionVersion, (SuggestionVersion.request_id == ProvisionRequest.id)
               & (SuggestionVersion.version_no == ProvisionRequest.current_version))
-        .where(ProvisionRequest.id != req.id, ProvisionRequest.status.in_(OPEN_STATES | {PROVISIONED}))
+        .where(ProvisionRequest.id != req.id, ProvisionRequest.domain_id == req.domain_id,
+               ProvisionRequest.status.in_(OPEN_STATES | {PROVISIONED}))
     ).all()
     for other, ov in others:
         if ov.sam.lower() == v.sam.lower():
@@ -123,7 +124,7 @@ def _lock(db: Session, request_id: int) -> ProvisionRequest:
 
 
 # ---------------------------------------------------------------------------
-def create_request(db: Session, actor, *, first_name: str, last_name: str, display_name: str, sam: str, upn: str,
+def create_request(db: Session, actor, *, domain_id: int, first_name: str, last_name: str, display_name: str, sam: str, upn: str,
                    ou_dn: str, team: str = "", department: str = "", employee_type: str = "",
                    supervisor_username: str = "", groups: list[str] | None = None, batch_ref: str = "",
                    comment: str = "") -> ProvisionRequest:
@@ -133,7 +134,7 @@ def create_request(db: Session, actor, *, first_name: str, last_name: str, displ
     if errors:
         raise WorkflowError(" ".join(errors), 422)
     uid, name = _actor(actor)
-    req = ProvisionRequest(first_name=first_name.strip(), last_name=last_name.strip(), team=team,
+    req = ProvisionRequest(domain_id=domain_id, first_name=first_name.strip(), last_name=last_name.strip(), team=team,
                            department=department, employee_type=employee_type,
                            supervisor_username=supervisor_username, groups=groups or [], batch_ref=batch_ref,
                            created_by=uid, created_by_name=name, status=PENDING_SOC, current_version=1)

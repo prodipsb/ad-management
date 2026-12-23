@@ -47,6 +47,20 @@ async function refreshSession(): Promise<boolean> {
   return refreshing;
 }
 
+// The domain the user is working in. Sent with every request that is bound to a domain; the server
+// still checks that the caller may use it, so this is a convenience, never an authorisation.
+let activeDomain: number | null = null;
+export function setActiveDomain(id: number | null) {
+  activeDomain = id;
+}
+const DOMAIN_BOUND = ["/ad/", "/requests", "/supervisors", "/password-reset", "/validation", "/imports", "/sync", "/monitoring", "/reports", "/dashboard", "/settings/ad", "/admin/workers", "/alerts"];
+
+function withDomain(path: string): string {
+  if (activeDomain === null || path.includes("domain_id=")) return path;
+  if (!DOMAIN_BOUND.some((p) => path.startsWith(p))) return path;
+  return path + (path.includes("?") ? "&" : "?") + `domain_id=${activeDomain}`;
+}
+
 type Options = { method?: string; body?: unknown; form?: FormData; retry?: boolean };
 
 export async function api<T = unknown>(path: string, opts: Options = {}): Promise<T> {
@@ -59,7 +73,7 @@ export async function api<T = unknown>(path: string, opts: Options = {}): Promis
     headers["Content-Type"] = "application/json";
     body = JSON.stringify(opts.body);
   }
-  const res = await fetch(`/api/v1${path}`, { method, headers, body, credentials: "same-origin" });
+  const res = await fetch(`/api/v1${withDomain(path)}`, { method, headers, body, credentials: "same-origin" });
 
   if (res.status === 401 && opts.retry !== false && !path.startsWith("/auth/login")) {
     if (await refreshSession()) return api<T>(path, { ...opts, retry: false });

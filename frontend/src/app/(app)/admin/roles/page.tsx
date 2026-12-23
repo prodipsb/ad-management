@@ -93,7 +93,7 @@ export default function RolesPage() {
               </div>
               <Field label="Allowed OUs (one DN per line)" hint="Empty = all OUs. Users with this role can only create or change AD accounts inside these OUs (and below).">
                 <Textarea rows={4} className="font-mono text-xs" value={form.ou_scopes} onChange={(e) => setForm({ ...form, ou_scopes: e.target.value })}
-                  placeholder="OU=Dhaka,OU=Users,OU=Genex,DC=genexservices,DC=com" />
+                  placeholder="OU=Dhaka,OU=Users,OU=Genex,DC=example,DC=com" />
               </Field>
             </>
           )}

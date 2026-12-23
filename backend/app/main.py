@@ -8,7 +8,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from sqlalchemy import text
 
-from app.api import ad, admin, auth, imports, misc, requests, supervisors
+from app.api import ad, admin, alerts, auth, domains, imports, misc, reports, requests, supervisors, sync, worker_api
 from app.core.config import settings
 from app.core.redis import get_redis
 from app.db import engine
@@ -33,13 +33,16 @@ app = FastAPI(
 
 SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
 CSRF_EXEMPT = {"/api/v1/auth/login"}
+# The Windows worker authenticates with a bearer token (no cookies), so there is no ambient credential to forge.
+CSRF_EXEMPT_PREFIXES = ("/api/v1/worker/",)
 
 
 @app.middleware("http")
 async def csrf_protect(request: Request, call_next):
     """Double-submit cookie: state-changing API calls must echo the csrf_token cookie in X-CSRF-Token."""
     path = request.url.path
-    if request.method not in SAFE_METHODS and path.startswith("/api/") and path not in CSRF_EXEMPT:
+    if request.method not in SAFE_METHODS and path.startswith("/api/") and path not in CSRF_EXEMPT \
+            and not path.startswith(CSRF_EXEMPT_PREFIXES):
         cookie = request.cookies.get("csrf_token", "")
         header = request.headers.get("x-csrf-token", "")
         if not cookie or not header or not hmac.compare_digest(cookie, header):
@@ -51,7 +54,8 @@ async def csrf_protect(request: Request, call_next):
 
 
 for r in (auth.router, admin.router, ad.router, imports.router, misc.router, requests.router,
-          requests.validation_router, supervisors.router, supervisors.reset_router):
+          requests.validation_router, supervisors.router, supervisors.reset_router, domains.router, sync.router, reports.router, reports.monitoring_router,
+          worker_api.router, worker_api.admin_router, alerts.router):
     app.include_router(r, prefix="/api/v1")
 
 

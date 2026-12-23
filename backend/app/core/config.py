@@ -51,10 +51,10 @@ class Settings(BaseSettings):
     ad_mode: str = "mock"
     ad_hosts: str = ""
     ad_port: int = 636
-    ad_base_dn: str = "DC=genexservices,DC=com"
+    ad_base_dn: str = "DC=example,DC=com"
     ad_bind_dn: str = ""
     ad_bind_password: str = ""
-    ad_upn_suffix: str = "genexservices.com"
+    ad_upn_suffix: str = "example.com"
     ad_default_ou: str = ""
     ad_groups_ou: str = ""
     ad_ca_cert_file: str = "/etc/ssl/ad/ad-ca.pem"

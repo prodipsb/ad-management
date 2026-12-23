@@ -10,6 +10,7 @@ from starlette.concurrency import run_in_threadpool
 
 from app.core.config import settings
 from app.core.deps import client_ip, require, user_ou_scopes
+from app.core.domains import accessible_domains, can_use_domain, domain_for
 from app.db import get_db
 from app.models import AppUser, ProvisionRequest, RequestDecision, SuggestionVersion
 from app.services import imports as imp
@@ -39,7 +40,7 @@ def _version_out(v: SuggestionVersion) -> dict:
 def _req_out(r: ProvisionRequest, detail: bool = False, decisions: list[RequestDecision] | None = None) -> dict:
     cur = workflow.current_version(r)
     out = {
-        "id": r.id, "status": r.status, "first_name": r.first_name, "last_name": r.last_name, "team": r.team,
+        "id": r.id, "domain_id": r.domain_id, "status": r.status, "first_name": r.first_name, "last_name": r.last_name, "team": r.team,
         "department": r.department, "employee_type": r.employee_type, "supervisor_username": r.supervisor_username,
         "groups": r.groups, "current_version": r.current_version, "approved_version": r.approved_version,
         "current": _version_out(cur) if cur else None, "created_by": r.created_by_name, "created_at": r.created_at,
@@ -56,11 +57,17 @@ def _req_out(r: ProvisionRequest, detail: bool = False, decisions: list[RequestD
     return out
 
 
-def _load(db: Session, request_id: int) -> ProvisionRequest:
+def _load(db: Session, request_id: int, user: AppUser) -> ProvisionRequest:
+    """The request, if it exists and belongs to a domain the caller may use (same 404 otherwise)."""
     r = db.get(ProvisionRequest, request_id)
-    if not r:
+    if not r or not can_use_domain(db, user, r.domain_id):
         raise HTTPException(404, "Request not found.")
     return r
+
+
+def _ctx(db: Session, r: ProvisionRequest):
+    """Settings of the request's own domain: AD is always reached through this, never the default domain."""
+    return load_ad_settings(db, r.domain_id)
 
 
 def _check_scope(user: AppUser, ou_dn: str) -> None:
@@ -71,9 +78,14 @@ def _check_scope(user: AppUser, ou_dn: str) -> None:
 # ---------------------------------------------------------------------------
 @router.get("")
 def list_requests(status: str = "", q: str = Query("", max_length=100), page: int = Query(1, ge=1),
-                  page_size: int = Query(25, ge=1, le=100), db: Session = Depends(get_db),
-                  _=Depends(require("request.view"))):
-    stmt = select(ProvisionRequest)
+                  page_size: int = Query(25, ge=1, le=100), domain_id: int | None = None,
+                  db: Session = Depends(get_db), user: AppUser = Depends(require("request.view"))):
+    if domain_id is not None:
+        domain_for(db, user, domain_id, allow_inactive=True)  # 404 unless the caller may use it
+        stmt = select(ProvisionRequest).where(ProvisionRequest.domain_id == domain_id)
+    else:
+        stmt = select(ProvisionRequest).where(ProvisionRequest.domain_id.in_(
+            [d.id for d in accessible_domains(db, user, include_inactive=True)]))
     if status:
         stmt = stmt.where(ProvisionRequest.status == status)
     if q.strip():
@@ -88,8 +100,8 @@ def list_requests(status: str = "", q: str = Query("", max_length=100), page: in
 
 
 @router.get("/{request_id}")
-def get_request(request_id: int, db: Session = Depends(get_db), _=Depends(require("request.view"))):
-    r = _load(db, request_id)
+def get_request(request_id: int, db: Session = Depends(get_db), user: AppUser = Depends(require("request.view"))):
+    r = _load(db, request_id, user)
     decisions = db.scalars(select(RequestDecision).where(RequestDecision.request_id == r.id)
                            .order_by(RequestDecision.id)).all()
     return _req_out(r, True, decisions)
@@ -107,12 +119,13 @@ class RequestIn(BaseModel):
     groups: list[str] = Field(default_factory=list, max_length=30)
 
 
-def _open_reservations(db: Session, resolver: NameResolver) -> None:
+def _open_reservations(db: Session, resolver: NameResolver, domain_id: int) -> None:
     """Names already claimed by open requests must not be suggested again."""
     rows = db.execute(select(SuggestionVersion.display_name, SuggestionVersion.sam)
                       .join(ProvisionRequest, (SuggestionVersion.request_id == ProvisionRequest.id)
                             & (SuggestionVersion.version_no == ProvisionRequest.current_version))
-                      .where(ProvisionRequest.status.in_(workflow.OPEN_STATES | {workflow.PROVISIONED})))
+                      .where(ProvisionRequest.domain_id == domain_id,
+                             ProvisionRequest.status.in_(workflow.OPEN_STATES | {workflow.PROVISIONED})))
     for display, sam in rows:
         resolver.reserved_display.add(display.lower())
         resolver.reserved_login.add(sam.lower())
@@ -129,18 +142,18 @@ def _suggest(resolver: NameResolver, s, first: str, last: str, display: str) -> 
 
 
 @router.post("", status_code=201)
-def create_request(body: RequestIn, request: Request, db: Session = Depends(get_db),
-                   user: AppUser = Depends(require("request.create"))):
-    s = load_ad_settings(db)
+def create_request(body: RequestIn, request: Request, domain_id: int | None = None,
+                   db: Session = Depends(get_db), user: AppUser = Depends(require("request.create"))):
+    s = domain_for(db, user, domain_id)
     ou = body.ou_dn.strip() or s.default_ou
     _check_scope(user, ou)
     try:
-        with directory_for(db) as d:
+        with directory_for(db, s) as d:
             resolver = NameResolver(d, NamingRules.from_settings(s))
-            _open_reservations(db, resolver)
+            _open_reservations(db, resolver, s.id)
             display, sam, upn = _suggest(resolver, s, body.first_name, body.last_name, body.display_name)
         req = workflow.create_request(
-            db, user, first_name=body.first_name, last_name=body.last_name, display_name=display, sam=sam, upn=upn,
+            db, user, domain_id=s.id, first_name=body.first_name, last_name=body.last_name, display_name=display, sam=sam, upn=upn,
             ou_dn=ou, team=body.team, department=body.department, employee_type=body.employee_type,
             supervisor_username=body.supervisor_username, groups=body.groups)
         db.commit()
@@ -154,21 +167,21 @@ def create_request(body: RequestIn, request: Request, db: Session = Depends(get_
 
 
 @router.post("/upload", status_code=201)
-async def upload_requests(request: Request, file: UploadFile = File(...), db: Session = Depends(get_db),
-                          user: AppUser = Depends(require("request.create"))):
+async def upload_requests(request: Request, file: UploadFile = File(...), domain_id: int | None = None,
+                          db: Session = Depends(get_db), user: AppUser = Depends(require("request.create"))):
     content = await file.read(settings.max_upload_mb * 1024 * 1024 + 1)
     try:
         rows = await run_in_threadpool(imp.parse_upload, content, file.filename or "upload",
                                        imp.WORKFLOW_REQUIRED, imp.WORKFLOW_COLUMNS)
     except imp.ImportFileError as e:
         raise HTTPException(400, str(e))
-    s = load_ad_settings(db)
+    s = domain_for(db, user, domain_id)
     batch = f"{datetime.utcnow():%Y%m%d%H%M%S}-{user.id}"
     results, seen = [], set()
     try:
-        with directory_for(db) as d:
+        with directory_for(db, s) as d:
             resolver = NameResolver(d, NamingRules.from_settings(s))
-            _open_reservations(db, resolver)
+            _open_reservations(db, resolver, s.id)
             for i, row in enumerate(rows, start=2):  # row 1 is the header
                 first, last = row.get("FirstName", ""), row.get("LastName", "")
                 key = (first.lower(), last.lower(), row.get("Team", "").lower(), row.get("Department", "").lower())
@@ -182,7 +195,7 @@ async def upload_requests(request: Request, file: UploadFile = File(...), db: Se
                     groups = [g.strip() for g in row.get("Groups", "").replace(";", ",").split(",") if g.strip()]
                     with db.begin_nested():
                         req = workflow.create_request(
-                            db, user, first_name=first, last_name=last, display_name=display, sam=sam, upn=upn,
+                            db, user, domain_id=s.id, first_name=first, last_name=last, display_name=display, sam=sam, upn=upn,
                             ou_dn=ou, team=row.get("Team", ""), department=row.get("Department", ""),
                             employee_type=row.get("EmployeeType", ""), supervisor_username=row.get("Supervisor", ""),
                             groups=groups, batch_ref=batch)
@@ -196,7 +209,7 @@ async def upload_requests(request: Request, file: UploadFile = File(...), db: Se
         raise _ad(e)
     created = sum(1 for r in results if r["ok"])
     audit(user, "request.upload", "request", batch, {"rows": len(rows), "created": created}, ip=client_ip(request))
-    return {"batch_ref": batch, "total": len(rows), "created": created, "failed": len(rows) - created,
+    return {"batch_ref": batch, "domain_id": s.id, "total": len(rows), "created": created, "failed": len(rows) - created,
             "rows": results}
 
 
@@ -211,12 +224,12 @@ class VersionIn(BaseModel):
 @router.get("/{request_id}/suggest")
 def regenerate(request_id: int, db: Session = Depends(get_db), user: AppUser = Depends(require("request.soc_edit"))):
     """Fresh suggestion from current AD state (does not create a version)."""
-    r = _load(db, request_id)
-    s = load_ad_settings(db)
+    r = _load(db, request_id, user)
+    s = _ctx(db, r)
     try:
-        with directory_for(db) as d:
+        with directory_for(db, s) as d:
             resolver = NameResolver(d, NamingRules.from_settings(s))
-            _open_reservations(db, resolver)
+            _open_reservations(db, resolver, r.domain_id)
             cur = workflow.current_version(r)
             resolver.reserved_display.discard(cur.display_name.lower())
             resolver.reserved_login.discard(cur.sam.lower())
@@ -230,7 +243,7 @@ def regenerate(request_id: int, db: Session = Depends(get_db), user: AppUser = D
 
 def _availability(db: Session, r: ProvisionRequest, v: SuggestionVersion) -> list[str]:
     problems = workflow.db_conflicts(db, r, v)
-    with directory_for(db) as d:
+    with directory_for(db, _ctx(db, r)) as d:
         existing = d.find_by_sam(v.sam)
         if existing and existing.guid != r.ad_guid:
             problems.append(f"sAMAccountName '{v.sam}' exists in AD.")
@@ -244,8 +257,9 @@ def _availability(db: Session, r: ProvisionRequest, v: SuggestionVersion) -> lis
 
 
 @router.post("/{request_id}/check")
-def check_availability(request_id: int, db: Session = Depends(get_db), _=Depends(require("request.soc_edit"))):
-    r = _load(db, request_id)
+def check_availability(request_id: int, db: Session = Depends(get_db),
+                       user: AppUser = Depends(require("request.soc_edit"))):
+    r = _load(db, request_id, user)
     try:
         problems = _availability(db, r, workflow.current_version(r))
     except DirectoryError as e:
@@ -256,6 +270,7 @@ def check_availability(request_id: int, db: Session = Depends(get_db), _=Depends
 @router.post("/{request_id}/versions", status_code=201)
 def new_version(request_id: int, body: VersionIn, request: Request, db: Session = Depends(get_db),
                 user: AppUser = Depends(require("request.soc_edit"))):
+    _load(db, request_id, user)
     _check_scope(user, body.ou_dn)
     try:
         r = workflow.edit_suggestion(db, user, request_id, display_name=body.display_name, sam=body.sam.strip(),
@@ -295,7 +310,7 @@ def _step(db, request, user, action, fn, details=None):
 @router.post("/{request_id}/submit")
 def submit(request_id: int, request: Request, db: Session = Depends(get_db),
            user: AppUser = Depends(require("request.soc_edit"))):
-    r = _load(db, request_id)
+    r = _load(db, request_id, user)
     try:
         conflicts = _availability(db, r, workflow.current_version(r))
     except DirectoryError as e:
@@ -308,6 +323,7 @@ def submit(request_id: int, request: Request, db: Session = Depends(get_db),
 @router.post("/{request_id}/confirm")
 def confirm(request_id: int, body: VersionRef, request: Request, db: Session = Depends(get_db),
             user: AppUser = Depends(require("request.confirm"))):
+    _load(db, request_id, user)
     return _step(db, request, user, "confirm", lambda: workflow.confirm(db, user, request_id, body.version_no),
                  {"version": body.version_no})
 
@@ -315,12 +331,14 @@ def confirm(request_id: int, body: VersionRef, request: Request, db: Session = D
 @router.post("/{request_id}/return")
 def return_(request_id: int, body: Reason, request: Request, db: Session = Depends(get_db),
             user: AppUser = Depends(require("request.confirm"))):
+    _load(db, request_id, user)
     return _step(db, request, user, "return", lambda: workflow.return_to_soc(db, user, request_id, body.reason))
 
 
 @router.post("/{request_id}/approve")
 def approve(request_id: int, body: VersionRef, request: Request, db: Session = Depends(get_db),
             user: AppUser = Depends(require("request.approve"))):
+    _load(db, request_id, user)
     return _step(db, request, user, "approve", lambda: workflow.approve(db, user, request_id, body.version_no),
                  {"version": body.version_no})
 
@@ -328,6 +346,7 @@ def approve(request_id: int, body: VersionRef, request: Request, db: Session = D
 @router.post("/{request_id}/reject")
 def reject(request_id: int, body: RejectIn, request: Request, db: Session = Depends(get_db),
            user: AppUser = Depends(require("request.approve"))):
+    _load(db, request_id, user)
     return _step(db, request, user, "reject",
                  lambda: workflow.reject(db, user, request_id, body.version_no, body.reason),
                  {"version": body.version_no})
@@ -336,12 +355,12 @@ def reject(request_id: int, body: RejectIn, request: Request, db: Session = Depe
 @router.post("/{request_id}/provision")
 def provision(request_id: int, request: Request, db: Session = Depends(get_db),
               user: AppUser = Depends(require("request.provision"))):
-    r = _load(db, request_id)
+    r = _load(db, request_id, user)
     cur = workflow.current_version(r)
     _check_scope(user, cur.ou_dn)
-    s = load_ad_settings(db)
+    s = domain_for(db, user, r.domain_id)  # also refuses a disabled domain
     try:
-        with directory_for(db) as d:
+        with directory_for(db, s) as d:
             r = provision_flow.provision(db, d, s, user, request_id, ip=client_ip(request))
     except workflow.WorkflowError as e:
         raise _wf(e)
@@ -354,7 +373,7 @@ def provision(request_id: int, request: Request, db: Session = Depends(get_db),
 def initial_password(request_id: int, request: Request, db: Session = Depends(get_db),
                      user: AppUser = Depends(require("request.provision"))):
     """One-time hand-over of the generated initial password (expires after one hour, deleted on read)."""
-    r = _load(db, request_id)
+    r = _load(db, request_id, user)
     if r.status != workflow.PROVISIONED:
         raise HTTPException(409, "Request is not provisioned.")
     pw = secret_store.pop(f"prov:{request_id}")
@@ -371,17 +390,17 @@ MANUAL_CHECKS = ["authentication", "password_set", "enable_disable", "group_memb
 
 
 @validation_router.get("/inspect")
-def inspect(sam: str = Query(..., max_length=64), db: Session = Depends(get_db),
-            _=Depends(require("ad.validation.manage"))):
-    s = load_ad_settings(db)
+def inspect(sam: str = Query(..., max_length=64), domain_id: int | None = None, db: Session = Depends(get_db),
+            user: AppUser = Depends(require("ad.validation.manage"))):
+    s = domain_for(db, user, domain_id)
     try:
-        with directory_for(db) as d:
+        with directory_for(db, s) as d:
             info = d.inspect_user(sam)
     except DirectoryError as e:
         raise _ad(e)
     checks = validate_inspection(info, s.object_class, expect_must_change=False)
     return {"sam": sam, "info": info, "checks": checks, "all_ok": all(c["ok"] for c in checks),
-            "manual_checks": MANUAL_CHECKS, "validated": s.inetorg_validated}
+            "manual_checks": MANUAL_CHECKS, "validated": s.inetorg_validated, "domain": s.name}
 
 
 class ValidationConfirm(BaseModel):
@@ -390,15 +409,15 @@ class ValidationConfirm(BaseModel):
 
 
 @validation_router.post("/confirm")
-def confirm_validation(body: ValidationConfirm, request: Request, db: Session = Depends(get_db),
-                       user: AppUser = Depends(require("ad.validation.manage"))):
+def confirm_validation(body: ValidationConfirm, request: Request, domain_id: int | None = None,
+                       db: Session = Depends(get_db), user: AppUser = Depends(require("ad.validation.manage"))):
     """Releases production writes. Re-runs the automated checks itself: the client's claim is not trusted."""
     missing = [c for c in MANUAL_CHECKS if c not in body.confirmed_manual]
     if missing:
         raise HTTPException(422, f"Manual checks not confirmed: {', '.join(missing)}")
-    s = load_ad_settings(db)
+    s = domain_for(db, user, domain_id)
     try:
-        with directory_for(db) as d:
+        with directory_for(db, s) as d:
             info = d.inspect_user(body.sam)
     except DirectoryError as e:
         raise _ad(e)
@@ -407,15 +426,16 @@ def confirm_validation(body: ValidationConfirm, request: Request, db: Session = 
         raise HTTPException(409, f"Automated checks failed: {', '.join(failed)}")
     s.inetorg_validated, s.inetorg_validated_by, s.inetorg_validated_at = True, user.username, datetime.utcnow()
     db.commit()
-    audit(user, "validation.confirm", "ad_settings", body.sam, {"object_class": s.object_class}, ip=client_ip(request))
+    audit(user, "validation.confirm", "ad_settings", body.sam,
+          {"object_class": s.object_class, "domain": s.name}, ip=client_ip(request))
     return {"validated": True, "by": user.username}
 
 
 @validation_router.post("/revoke")
-def revoke_validation(request: Request, db: Session = Depends(get_db),
+def revoke_validation(request: Request, domain_id: int | None = None, db: Session = Depends(get_db),
                       user: AppUser = Depends(require("ad.validation.manage"))):
-    s = load_ad_settings(db)
+    s = domain_for(db, user, domain_id, allow_inactive=True)
     s.inetorg_validated = False
     db.commit()
-    audit(user, "validation.revoke", "ad_settings", "", {}, ip=client_ip(request))
+    audit(user, "validation.revoke", "ad_settings", "", {"domain": s.name}, ip=client_ip(request))
     return {"validated": False}

@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session
 from app.core.deps import client_ip, get_active_user, require, require_any, user_permissions
 from app.core.security import encrypt
 from app.db import get_db
+from app.core.domains import accessible_domains, domain_for
 from app.models import AdSettings, AppUser, AuditLog, ImportJob, UserTemplate
 from app.services.ad import load_ad_settings, open_directory
 from app.services.ad.base import DirectoryError
@@ -49,23 +50,25 @@ FIELDS = [f for f in AdSettingsIn.model_fields if f != "bind_password"]
 
 def _settings_out(s: AdSettings) -> dict:
     return {**{f: getattr(s, f) for f in FIELDS}, "has_bind_password": bool(s.bind_password_enc),
-            "updated_at": s.updated_at}
+            "updated_at": s.updated_at, "id": s.id, "name": s.name, "is_default": s.is_default,
+            "is_active": s.is_active, "inetorg_validated": s.inetorg_validated}
 
 
 @router.get("/settings/ad")
-def get_ad_settings(db: Session = Depends(get_db), _=Depends(require("settings.manage"))):
-    return _settings_out(load_ad_settings(db))
+def get_ad_settings(domain_id: int | None = None, db: Session = Depends(get_db),
+                    user: AppUser = Depends(require("settings.manage"))):
+    return _settings_out(domain_for(db, user, domain_id, allow_inactive=True))
 
 
 @router.put("/settings/ad")
-def put_ad_settings(body: AdSettingsIn, request: Request, db: Session = Depends(get_db),
-                    actor: AppUser = Depends(require("settings.manage"))):
+def put_ad_settings(body: AdSettingsIn, request: Request, domain_id: int | None = None,
+                    db: Session = Depends(get_db), actor: AppUser = Depends(require("settings.manage"))):
     if len(body.login_prefix) + body.username_max_len > 20:
         raise HTTPException(400, "Login prefix + max username length must not exceed 20 (AD sAMAccountName limit).")
     if body.mode == "ldap" and not body.use_ssl:
         # Allowed for read-only testing, but AD refuses password changes over plain LDAP.
         pass
-    s = load_ad_settings(db)
+    s = domain_for(db, actor, domain_id, allow_inactive=True)
     before = _settings_out(s)
     for f in FIELDS:
         setattr(s, f, getattr(body, f))
@@ -74,6 +77,7 @@ def put_ad_settings(body: AdSettingsIn, request: Request, db: Session = Depends(
     db.commit()
     after = _settings_out(s)
     changed = {k: {"from": before[k], "to": after[k]} for k in FIELDS if before[k] != after[k]}
+    changed["domain"] = s.name
     if body.bind_password:
         changed["bind_password"] = "changed"
     audit(actor, "settings.ad.update", "settings", "ad", changed, ip=client_ip(request))
@@ -81,8 +85,9 @@ def put_ad_settings(body: AdSettingsIn, request: Request, db: Session = Depends(
 
 
 @router.post("/settings/ad/test")
-def test_ad(request: Request, db: Session = Depends(get_db), actor: AppUser = Depends(require("settings.manage"))):
-    s = load_ad_settings(db)
+def test_ad(request: Request, domain_id: int | None = None, db: Session = Depends(get_db),
+            actor: AppUser = Depends(require("settings.manage"))):
+    s = domain_for(db, actor, domain_id, allow_inactive=True)
     try:
         d = open_directory(s)
         try:
@@ -241,19 +246,22 @@ def export_audit(actor: str | None = None, action: str | None = None, result: st
 
 # ------------------------------------------------------------------ dashboard
 @router.get("/dashboard")
-def dashboard(db: Session = Depends(get_db), user: AppUser = Depends(get_active_user)):
+def dashboard(domain_id: int | None = None, db: Session = Depends(get_db),
+              user: AppUser = Depends(get_active_user)):
+    s = domain_for(db, user, domain_id)
     since = datetime.utcnow() - timedelta(days=30)
     perms = user_permissions(user)
     created = db.scalar(select(func.count()).select_from(AuditLog).where(
         AuditLog.action == "ad.user.create", AuditLog.result == "success", AuditLog.created_at >= since))
     failed = db.scalar(select(func.count()).select_from(AuditLog).where(
         AuditLog.result == "failure", AuditLog.action.like("ad.%"), AuditLog.created_at >= since))
-    jobs_q = select(ImportJob).order_by(ImportJob.id.desc()).limit(8)
+    jobs_q = select(ImportJob).where(ImportJob.domain_id == s.id).order_by(ImportJob.id.desc()).limit(8)
     if "ad.import.view_all" not in perms:
         jobs_q = jobs_q.where(ImportJob.uploaded_by == user.id)
-    imports_30d = db.scalar(select(func.count()).select_from(ImportJob).where(ImportJob.created_at >= since))
-    s = load_ad_settings(db)
+    imports_30d = db.scalar(select(func.count()).select_from(ImportJob).where(
+        ImportJob.created_at >= since, ImportJob.domain_id == s.id))
     out = {
+        "domain": {"id": s.id, "name": s.name},
         "ad_mode": s.mode,
         "users_created_30d": created,
         "ad_failures_30d": failed,

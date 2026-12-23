@@ -10,6 +10,7 @@ from ldap3 import (
     FIRST,
     LEVEL,
     MODIFY_ADD,
+    MODIFY_DELETE,
     MODIFY_REPLACE,
     NONE,
     SUBTREE,
@@ -26,7 +27,14 @@ from ldap3.core.exceptions import (
 from ldap3.utils.conv import escape_bytes, escape_filter_chars
 from ldap3.utils.dn import escape_rdn
 
-from app.services.ad.base import OBJECT_CLASS_CHAIN, AdUser, DirectoryError, NewUser, dn_in_scope
+from app.services.ad.base import (
+    OBJECT_CLASS_CHAIN,
+    AdUser,
+    DirectoryError,
+    NewUser,
+    dn_in_scope,
+    group_manageable,
+)
 
 USER_ATTRS = [
     "objectGUID",
@@ -271,6 +279,38 @@ class LdapDirectory:
         res = self._search(self.base_dn, "(objectClass=organizationalUnit)", ["ou"])
         ous = [{"name": _str(_raw_map(e), "ou"), "dn": e["dn"]} for e in res]
         return sorted(ous, key=lambda o: list(reversed(o["dn"].lower().split(","))))
+
+    def all_users(self) -> list[AdUser]:
+        """Every user principal under the base DN (paged), for synchronisation."""
+        return [self._to_user(e) for e in self._search(
+            self.base_dn, "(&(objectCategory=person)(objectClass=user))", USER_ATTRS)]
+
+    def all_groups(self) -> list[dict]:
+        res = self._search(self.groups_base, "(objectClass=group)", ["cn"])
+        return sorted(({"name": _str(_raw_map(e), "cn"), "dn": e["dn"]} for e in res), key=lambda g: g["name"].lower())
+
+    def manageable_group(self, dn: str) -> bool:
+        return group_manageable(dn, self.groups_base)
+
+    def group_members(self, group_dn: str) -> list[AdUser]:
+        """Direct members that are user accounts (nested groups are not expanded)."""
+        flt = f"(&(objectCategory=person)(objectClass=user)(memberOf={escape_filter_chars(group_dn)}))"
+        return [self._to_user(e) for e in self._search(self.base_dn, flt, USER_ATTRS, size_limit=2000)]
+
+    def _change_member(self, guid: str, group_dn: str, op) -> None:
+        if not self.manageable_group(group_dn):
+            raise DirectoryError("This group cannot be changed from here (outside the groups OU, or administrative).")
+        user_dn, _ = self._user_dn(guid)
+        try:
+            self.conn.modify(group_dn, {"member": [(op, [user_dn])]})
+        except LDAPException as e:
+            raise DirectoryError(f"Group change failed: {e}") from e
+
+    def add_to_group(self, guid: str, group_dn: str) -> None:
+        self._change_member(guid, group_dn, MODIFY_ADD)
+
+    def remove_from_group(self, guid: str, group_dn: str) -> None:
+        self._change_member(guid, group_dn, MODIFY_DELETE)
 
     def list_groups(self, q: str = "", limit: int = 50) -> list[dict]:
         flt = f"(&(objectClass=group)(cn=*{_esc(q)}*))" if q else "(objectClass=group)"

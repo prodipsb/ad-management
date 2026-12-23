@@ -11,7 +11,7 @@ from app.core.deps import client_ip, require
 from app.core.permissions import ADMIN_ROLE, PERMISSIONS
 from app.core.security import generate_password, hash_password, password_policy_error
 from app.db import get_db
-from app.models import AppUser, Permission, RefreshToken, Role, RoleOuScope
+from app.models import AdSettings, AppUser, Permission, RefreshToken, Role, RoleOuScope
 from app.services.audit import audit
 
 router = APIRouter(prefix="/admin", tags=["admin"])
@@ -26,6 +26,7 @@ class UserIn(BaseModel):
     password: str | None = None
     is_active: bool = True
     role_ids: list[int] = []
+    domain_ids: list[int] = []
 
 
 class UserUpdate(BaseModel):
@@ -33,6 +34,7 @@ class UserUpdate(BaseModel):
     email: str | None = None
     is_active: bool | None = None
     role_ids: list[int] | None = None
+    domain_ids: list[int] | None = None
 
 
 def _user_out(u: AppUser) -> dict:
@@ -49,6 +51,7 @@ def _user_out(u: AppUser) -> dict:
         "last_login_at": u.last_login_at,
         "created_at": u.created_at,
         "roles": [{"id": r.id, "name": r.name} for r in u.roles],
+        "domains": [{"id": d.id, "name": d.name} for d in u.domains],
     }
 
 
@@ -57,6 +60,13 @@ def _roles(db: Session, ids: list[int]) -> list[Role]:
     if len(roles) != len(set(ids)):
         raise HTTPException(400, "Unknown role id.")
     return roles
+
+
+def _domains(db: Session, ids: list[int]) -> list[AdSettings]:
+    rows = list(db.scalars(select(AdSettings).where(AdSettings.id.in_(ids)))) if ids else []
+    if len(rows) != len(set(ids)):
+        raise HTTPException(400, "Unknown domain id.")
+    return rows
 
 
 def _admin_count(db: Session, exclude_user_id: int | None = None) -> int:
@@ -96,6 +106,7 @@ def create_user(body: UserIn, request: Request, db: Session = Depends(get_db),
         is_active=body.is_active,
         must_change_password=body.auth_source == "local",
         roles=_roles(db, body.role_ids),
+        domains=_domains(db, body.domain_ids),
     )
     db.add(u)
     db.commit()
@@ -120,6 +131,8 @@ def update_user(user_id: int, body: UserUpdate, request: Request, db: Session = 
         u.is_active = body.is_active
     if body.role_ids is not None:
         u.roles = _roles(db, body.role_ids)
+    if body.domain_ids is not None:
+        u.domains = _domains(db, body.domain_ids)
     db.flush()
     if _admin_count(db) == 0:
         db.rollback()
@@ -127,7 +140,7 @@ def update_user(user_id: int, body: UserUpdate, request: Request, db: Session = 
     db.commit()
     audit(actor, "app_user.update", "app_user", u.username,
           {"before_roles": [r["name"] for r in before["roles"]], "after_roles": [r.name for r in u.roles],
-           "is_active": u.is_active}, ip=client_ip(request))
+           "is_active": u.is_active, "domains": [d.name for d in u.domains]}, ip=client_ip(request))
     return _user_out(u)
 
 
@@ -229,6 +242,13 @@ def list_permissions(_=Depends(require("rbac.role.manage"))):
 @router.get("/roles")
 def list_roles(db: Session = Depends(get_db), _=Depends(require("rbac.role.manage"))):
     return [_role_out(r) for r in db.scalars(select(Role).order_by(Role.id))]
+
+
+@router.get("/domains/options")
+def domain_options(db: Session = Depends(get_db), _=Depends(require("rbac.user.manage"))):
+    """Every domain, so an user manager can grant access to it (the /domains list only shows one's own)."""
+    return [{"id": d.id, "name": d.name, "is_active": d.is_active}
+            for d in db.scalars(select(AdSettings).order_by(AdSettings.name))]
 
 
 @router.get("/roles/options")

@@ -2,8 +2,15 @@
 
 import { useQueryClient } from "@tanstack/react-query";
 import {
+  BellRing,
   ClipboardCheck,
+  Server,
   ClipboardList,
+  Globe,
+  Activity,
+  UsersRound,
+  FileBarChart,
+  RefreshCw,
   UserCog,
   FileSpreadsheet,
   KeyRound,
@@ -22,6 +29,7 @@ import { usePathname, useRouter } from "next/navigation";
 import type { ReactNode } from "react";
 import { api } from "@/lib/api";
 import { useCan, useMe } from "@/lib/auth";
+import { DomainProvider, useDomain } from "@/lib/domain";
 import { Spinner, cx } from "./ui";
 
 type NavItem = { href: string; label: string; icon: typeof Users; perms?: string[] };
@@ -32,7 +40,12 @@ const NAV: { section: string; items: NavItem[] }[] = [
     section: "Active Directory",
     items: [
       { href: "/ad-users", label: "Find users", icon: Search, perms: ["ad.user.view"] },
+      { href: "/groups", label: "Groups", icon: UsersRound, perms: ["ad.user.view"] },
       { href: "/ad-users/new", label: "Create user", icon: UserPlus, perms: ["ad.user.create"] },
+      { href: "/sync", label: "Directory sync", icon: RefreshCw, perms: ["sync.view"] },
+      { href: "/monitoring", label: "Monitoring", icon: Activity, perms: ["monitoring.view"] },
+      { href: "/alerts", label: "Alerts", icon: BellRing, perms: ["alert.view"] },
+      { href: "/reports", label: "Reports", icon: FileBarChart, perms: ["report.view"] },
       { href: "/name-check", label: "Name check", icon: SpellCheck, perms: ["ad.user.namecheck"] },
       { href: "/imports", label: "Bulk import", icon: FileSpreadsheet, perms: ["ad.import.check", "ad.import.create", "ad.import.view_all"] },
     ],
@@ -51,6 +64,8 @@ const NAV: { section: string; items: NavItem[] }[] = [
       { href: "/admin/users", label: "App users", icon: Users, perms: ["rbac.user.manage"] },
       { href: "/admin/roles", label: "Roles & permissions", icon: ShieldCheck, perms: ["rbac.role.manage"] },
       { href: "/admin/templates", label: "User templates", icon: LayoutTemplate, perms: ["template.manage"] },
+      { href: "/admin/domains", label: "Domains", icon: Globe, perms: ["domain.manage"] },
+      { href: "/admin/workers", label: "AD workers", icon: Server, perms: ["worker.manage"] },
       { href: "/admin/settings", label: "AD settings", icon: Settings, perms: ["settings.manage"] },
       { href: "/admin/validation", label: "inetOrgPerson validation", icon: ShieldCheck, perms: ["ad.validation.manage"] },
       { href: "/audit", label: "Audit log", icon: ClipboardList, perms: ["audit.view"] },
@@ -59,7 +74,16 @@ const NAV: { section: string; items: NavItem[] }[] = [
 ];
 
 export default function AppShell({ children }: { children: ReactNode }) {
+  return (
+    <DomainProvider>
+      <Shell>{children}</Shell>
+    </DomainProvider>
+  );
+}
+
+function Shell({ children }: { children: ReactNode }) {
   const { data: me, isLoading } = useMe();
+  const { domains, domain, setDomain, loading: domainsLoading } = useDomain();
   const can = useCan();
   const path = usePathname();
   const router = useRouter();
@@ -80,7 +104,20 @@ export default function AppShell({ children }: { children: ReactNode }) {
       <aside className="sticky top-0 flex h-screen w-60 shrink-0 flex-col bg-brand-900 text-brand-50">
         <div className="px-5 py-5">
           <div className="text-sm font-semibold tracking-wide">AD User Manager</div>
-          <div className="text-xs text-brand-200">genexservices.com</div>
+          {domains.length > 1 ? (
+            <select
+              aria-label="Active directory domain"
+              value={domain?.id ?? ""}
+              onChange={(e) => setDomain(Number(e.target.value))}
+              className="mt-2 w-full rounded-md border border-white/20 bg-brand-700 px-2 py-1 text-xs text-white"
+            >
+              {domains.map((d) => (
+                <option key={d.id} value={d.id}>{d.name}{d.mode === "mock" ? " (test)" : ""}</option>
+              ))}
+            </select>
+          ) : (
+            <div className="text-xs text-brand-200">{domain?.name ?? ""}</div>
+          )}
         </div>
         <nav className="flex-1 space-y-5 overflow-y-auto px-3">
           {!forced &&
@@ -121,7 +158,14 @@ export default function AppShell({ children }: { children: ReactNode }) {
           </button>
         </div>
       </aside>
-      <main className="min-w-0 flex-1 px-8 py-7">{children}</main>
+      {/* keyed by domain: switching domain remounts the page so no state from the other domain lingers */}
+      <main key={domain?.id ?? "none"} className="min-w-0 flex-1 px-8 py-7">
+        {!forced && !domainsLoading && !domain && !path.startsWith("/account") ? (
+          <div className="rounded-md border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">
+            You have not been given access to any directory domain yet. Ask an administrator to assign one to your account.
+          </div>
+        ) : children}
+      </main>
     </div>
   );
 }

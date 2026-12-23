@@ -9,7 +9,7 @@ from app.core.deps import get_current_user
 from app.db import get_db
 from app.main import app
 from app.services import workflow
-from tests.conftest import FakeAd, make_user
+from tests.conftest import DOM, FakeAd, make_user
 
 OU = FakeAd.OU
 
@@ -17,7 +17,7 @@ OU = FakeAd.OU
 @pytest.fixture()
 def client(db, ad, settings_row, monkeypatch):
     @contextmanager
-    def fake_dir(_db):
+    def fake_dir(_db, _s=None):
         yield ad
 
     monkeypatch.setattr("app.api.requests.directory_for", fake_dir)
@@ -43,7 +43,7 @@ def staged(db):
         "it": make_user(db, "it", ["request.provision", "request.view"]),
         "auditor": make_user(db, "auditor", ["request.view"]),
     }
-    r = workflow.create_request(db, users["prod"], first_name="Al", last_name="Ro", display_name="Al Ro",
+    r = workflow.create_request(db, users["prod"], domain_id=DOM, first_name="Al", last_name="Ro", display_name="Al Ro",
                                 sam="genex.alro12345", upn="genex.alro12345@example.test", ou_dn=OU)
     db.commit()
     return users, r

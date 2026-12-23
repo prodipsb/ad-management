@@ -4,13 +4,13 @@ from app.core.config import settings
 from app.models import ProvisionRequest, SuggestionVersion
 from app.services import provision_flow, workflow
 from app.services.workflow import WorkflowError
-from tests.conftest import FakeAd, make_user
+from tests.conftest import DOM, FakeAd, make_user
 
 OU = FakeAd.OU
 
 
 def new_req(db, creator, sam="genex.alice12345", display="Alice Roy", **kw):
-    r = workflow.create_request(db, creator, first_name="Alice", last_name="Roy", display_name=display, sam=sam,
+    r = workflow.create_request(db, creator, domain_id=DOM, first_name="Alice", last_name="Roy", display_name=display, sam=sam,
                                 upn=f"{sam}@example.test", ou_dn=OU, **kw)
     db.commit()
     return r
@@ -36,7 +36,7 @@ def test_sam_over_20_chars_rejected(db, people):
 
 def test_upn_must_match_sam(db, people):
     with pytest.raises(WorkflowError, match="UPN prefix"):
-        workflow.create_request(db, people["prod"], first_name="A", last_name="B", display_name="A B",
+        workflow.create_request(db, people["prod"], domain_id=DOM, first_name="A", last_name="B", display_name="A B",
                                 sam="genex.ab", upn="other@example.test", ou_dn=OU)
 
 

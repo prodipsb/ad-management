@@ -68,7 +68,7 @@ export function Field({ label, hint, children, className }: { label: string; hin
 
 export function Checkbox({ label, checked, onChange, disabled }: { label: ReactNode; checked: boolean; onChange: (v: boolean) => void; disabled?: boolean }) {
   return (
-    <label className={cx("inline-flex items-center gap-2 text-sm text-ink-700", disabled && "opacity-60")}>
+    <label className={cx("inline-flex items-center gap-2 text-sm text-ink-700 mr-2", disabled && "opacity-60")}>
       <input
         type="checkbox"
         className="h-4 w-4 rounded border-ink-300 accent-brand-600"

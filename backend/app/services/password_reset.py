@@ -15,24 +15,25 @@ from app.services.audit import audit
 from app.services.workflow import WorkflowError
 
 
-def _rate_check(db: Session, actor_id: int, sam: str) -> None:
+def _rate_check(db: Session, domain_id: int, actor_id: int, sam: str) -> None:
     since = datetime.utcnow() - timedelta(hours=1)
     by_actor = db.scalar(select(func.count()).select_from(PasswordResetLog).where(
         PasswordResetLog.requester_id == actor_id, PasswordResetLog.created_at >= since))
     if by_actor >= settings.reset_rate_per_hour:
         raise WorkflowError("Too many password resets in the last hour. Try again later.", 429)
     by_target = db.scalar(select(func.count()).select_from(PasswordResetLog).where(
+        PasswordResetLog.domain_id == domain_id,
         func.lower(PasswordResetLog.target_sam) == sam.lower(), PasswordResetLog.created_at >= since))
     if by_target >= settings.reset_rate_per_target_hour:
         raise WorkflowError("This account was reset too often in the last hour.", 429)
 
 
-def reset(db: Session, d: Directory, actor, target_sam: str, scope: str, ip: str = "") -> PasswordResetLog:
+def reset(db: Session, d: Directory, actor, domain_id: int, target_sam: str, scope: str, ip: str = "") -> PasswordResetLog:
     perms = user_permissions(actor)
     if scope == "supervisor":
         if "password.reset.assigned" not in perms:
             raise WorkflowError("Not allowed.", 403)
-        if not supervision.is_assigned(db, actor.id, target_sam):
+        if not supervision.is_assigned(db, domain_id, actor.id, target_sam):
             # Same answer whether or not the account exists: no enumeration through this endpoint.
             raise WorkflowError("This employee is not assigned to you.", 403)
     elif scope == "monitoring":
@@ -45,7 +46,7 @@ def reset(db: Session, d: Directory, actor, target_sam: str, scope: str, ip: str
         raise WorkflowError("Your account has no e-mail address; the temporary password cannot be delivered.", 422)
     if not mailer.enabled():
         raise WorkflowError("E-mail delivery is not configured, so passwords cannot be reset.", 503)
-    _rate_check(db, actor.id, target_sam)
+    _rate_check(db, domain_id, actor.id, target_sam)
 
     try:
         user = d.find_by_sam(target_sam)
@@ -60,7 +61,7 @@ def reset(db: Session, d: Directory, actor, target_sam: str, scope: str, ip: str
         if not dn_in_scope(user.dn, scopes):
             raise WorkflowError("This account is outside your scope.", 403)
 
-    log = PasswordResetLog(requester_id=actor.id, requester_name=actor.username, scope=scope,
+    log = PasswordResetLog(domain_id=domain_id, requester_id=actor.id, requester_name=actor.username, scope=scope,
                            target_sam=user.sam, target_guid=user.guid, delivered_to=actor.email)
     db.add(log)
     db.flush()

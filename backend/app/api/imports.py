@@ -9,6 +9,7 @@ from starlette.concurrency import run_in_threadpool
 
 from app.core.config import settings
 from app.core.deps import client_ip, require_any, user_permissions
+from app.core.domains import accessible_domains, can_use_domain, domain_for
 from app.db import get_db
 from app.models import AppUser, ImportJob, ImportRow
 from app.services import imports as svc
@@ -22,6 +23,7 @@ EDITABLE = ["FirstName", "LastName", "DisplayName", *[c for c in svc.CREATE_COLU
 def _job_out(j: ImportJob) -> dict:
     return {
         "id": j.id,
+        "domain_id": j.domain_id,
         "mode": j.mode,
         "file_name": j.file_name,
         "status": j.status,
@@ -60,7 +62,7 @@ def _row_out(r: ImportRow) -> dict:
 
 def _get_job(db: Session, job_id: int, user: AppUser) -> ImportJob:
     j = db.get(ImportJob, job_id)
-    if not j:
+    if not j or not can_use_domain(db, user, j.domain_id):
         raise HTTPException(404, "Import not found.")
     if j.uploaded_by != user.id and "ad.import.view_all" not in user_permissions(user):
         raise HTTPException(404, "Import not found.")
@@ -83,11 +85,12 @@ def download_template(mode: str = Query("check", pattern="^(check|create)$"),
 
 @router.post("")
 async def upload(request: Request, file: UploadFile = File(...), mode: str = Form("check"),
-                 db: Session = Depends(get_db),
+                 domain_id: int | None = Query(None), db: Session = Depends(get_db),
                  user: AppUser = Depends(require_any("ad.import.check", "ad.import.create"))):
     if mode not in ("check", "create"):
         raise HTTPException(400, "mode must be check or create")
     _require_mode_permission(user, mode)
+    dom = domain_for(db, user, domain_id)
     content = await file.read(settings.max_upload_mb * 1024 * 1024 + 1)
     try:
         rows = await run_in_threadpool(svc.parse_upload, content, file.filename or "upload")
@@ -95,7 +98,7 @@ async def upload(request: Request, file: UploadFile = File(...), mode: str = For
         raise HTTPException(400, str(e))
 
     def save() -> ImportJob:
-        job = ImportJob(mode=mode, uploaded_by=user.id, uploaded_by_name=user.username,
+        job = ImportJob(domain_id=dom.id, mode=mode, uploaded_by=user.id, uploaded_by_name=user.username,
                         file_name=(file.filename or "upload")[:255], file_hash=hashlib.sha256(content).hexdigest(),
                         status="queued", total=len(rows))
         db.add(job)
@@ -112,9 +115,14 @@ async def upload(request: Request, file: UploadFile = File(...), mode: str = For
 
 
 @router.get("")
-def list_jobs(limit: int = Query(50, le=200), db: Session = Depends(get_db),
+def list_jobs(limit: int = Query(50, le=200), domain_id: int | None = None, db: Session = Depends(get_db),
               user: AppUser = Depends(require_any("ad.import.check", "ad.import.create", "ad.import.view_all"))):
-    q = select(ImportJob).order_by(ImportJob.id.desc()).limit(limit)
+    if domain_id is not None:
+        domain_for(db, user, domain_id, allow_inactive=True)
+        ids = [domain_id]
+    else:
+        ids = [d.id for d in accessible_domains(db, user, include_inactive=True)]
+    q = select(ImportJob).where(ImportJob.domain_id.in_(ids)).order_by(ImportJob.id.desc()).limit(limit)
     if "ad.import.view_all" not in user_permissions(user):
         q = q.where(ImportJob.uploaded_by == user.id)
     return [_job_out(j) for j in db.scalars(q)]
@@ -198,6 +206,7 @@ async def execute(job_id: int, request: Request, db: Session = Depends(get_db),
         raise HTTPException(400, "This is a check-only import. Upload it again in Create mode to create users.")
     if j.status != "validated":
         raise HTTPException(409, f"Job must be validated first (status is {j.status}).")
+    await run_in_threadpool(domain_for, db, user, j.domain_id)  # refuses a disabled domain
     pending = await run_in_threadpool(lambda: db.scalar(select(func.count()).select_from(ImportRow).where(
         ImportRow.job_id == j.id, ImportRow.excluded.is_(False), ImportRow.state == "pending")))
     if pending:

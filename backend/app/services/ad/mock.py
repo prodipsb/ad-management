@@ -13,7 +13,7 @@ from sqlalchemy import func, or_, select
 from app.core.security import hash_password, verify_password
 from app.db import SessionLocal
 from app.models import MockAdUser
-from app.services.ad.base import AdUser, DirectoryError, NewUser, parent_dn
+from app.services.ad.base import AdUser, DirectoryError, NewUser, group_cn, parent_dn, PRIVILEGED_GROUPS
 
 
 def mock_ous(base_dn: str) -> list[dict]:
@@ -49,6 +49,10 @@ class MockDirectory:
     def close(self) -> None:
         self.db.close()
 
+    def _sel(self, *entities):
+        """Every query is limited to this domain's subtree, so several mock domains do not see each other."""
+        return select(*entities).where(MockAdUser.dn.like("%," + _like_escape(self.base_dn), escape="\\"))
+
     # ------------------------------------------------------------------
     def _to_user(self, m: MockAdUser) -> AdUser:
         a = m.attributes or {}
@@ -77,31 +81,31 @@ class MockDirectory:
         )
 
     def _get(self, guid: str) -> MockAdUser:
-        m = self.db.scalar(select(MockAdUser).where(MockAdUser.object_guid == guid))
+        m = self.db.scalar(self._sel(MockAdUser).where(MockAdUser.object_guid == guid))
         if not m:
             raise DirectoryError("User not found.")
         return m
 
     # ------------------------------------------------------------------
     def test(self) -> str:
-        count = self.db.scalar(select(func.count()).select_from(MockAdUser))
+        count = self.db.scalar(select(func.count()).select_from(self._sel(MockAdUser.id).subquery()))
         return f"Mock directory OK ({count} users). Switch mode to 'ldap' to use the real domain."
 
     def users_with_display_prefix(self, prefix: str) -> list[AdUser]:
         rows = self.db.scalars(
-            select(MockAdUser).where(MockAdUser.display_name.like(_like_escape(prefix) + "%", escape="\\"))
+            self._sel(MockAdUser).where(MockAdUser.display_name.like(_like_escape(prefix) + "%", escape="\\"))
         ).all()
         return [self._to_user(m) for m in rows]
 
     def sams_with_prefix(self, prefix: str) -> list[str]:
         return list(
-            self.db.scalars(select(MockAdUser.sam).where(MockAdUser.sam.like(_like_escape(prefix) + "%", escape="\\")))
+            self.db.scalars(self._sel(MockAdUser.sam).where(MockAdUser.sam.like(_like_escape(prefix) + "%", escape="\\")))
         )
 
     def search_users(self, q: str, limit: int = 50) -> list[AdUser]:
         pattern = "%" + _like_escape(q) + "%"
         rows = self.db.scalars(
-            select(MockAdUser)
+            self._sel(MockAdUser)
             .where(
                 or_(
                     MockAdUser.display_name.like(pattern, escape="\\"),
@@ -115,15 +119,44 @@ class MockDirectory:
         return [self._to_user(m) for m in rows]
 
     def get_user(self, guid: str) -> AdUser | None:
-        m = self.db.scalar(select(MockAdUser).where(MockAdUser.object_guid == guid))
+        m = self.db.scalar(self._sel(MockAdUser).where(MockAdUser.object_guid == guid))
         return self._to_user(m) if m else None
 
     def find_by_sam(self, sam: str) -> AdUser | None:
-        m = self.db.scalar(select(MockAdUser).where(MockAdUser.sam == sam))
+        m = self.db.scalar(self._sel(MockAdUser).where(MockAdUser.sam == sam))
         return self._to_user(m) if m else None
 
     def list_ous(self) -> list[dict]:
         return mock_ous(self.base_dn)
+
+    def all_users(self) -> list[AdUser]:
+        return [self._to_user(m) for m in self.db.scalars(self._sel(MockAdUser))]
+
+    def all_groups(self) -> list[dict]:
+        return mock_groups(self.base_dn)
+
+    def manageable_group(self, dn: str) -> bool:
+        return any(g["dn"].lower() == dn.lower() for g in mock_groups(self.base_dn)) \
+            and group_cn(dn).lower() not in PRIVILEGED_GROUPS
+
+    def group_members(self, group_dn: str) -> list[AdUser]:
+        return [self._to_user(m) for m in self.db.scalars(self._sel(MockAdUser)) if group_dn.lower() in
+                [g.lower() for g in (m.groups or [])]]
+
+    def add_to_group(self, guid: str, group_dn: str) -> None:
+        if not self.manageable_group(group_dn):
+            raise DirectoryError("This group cannot be changed from here.")
+        m = self._get(guid)
+        if group_dn.lower() not in [g.lower() for g in (m.groups or [])]:
+            m.groups = [*(m.groups or []), group_dn]
+            self.db.commit()
+
+    def remove_from_group(self, guid: str, group_dn: str) -> None:
+        if not self.manageable_group(group_dn):
+            raise DirectoryError("This group cannot be changed from here.")
+        m = self._get(guid)
+        m.groups = [g for g in (m.groups or []) if g.lower() != group_dn.lower()]
+        self.db.commit()
 
     def list_groups(self, q: str = "", limit: int = 50) -> list[dict]:
         groups = mock_groups(self.base_dn)
@@ -142,22 +175,22 @@ class MockDirectory:
         return any(o["dn"].lower() == dn.strip().lower() for o in mock_ous(self.base_dn))
 
     def cn_exists(self, ou_dn: str, cn: str) -> bool:
-        rows = self.db.scalars(select(MockAdUser).where(MockAdUser.cn == cn)).all()
+        rows = self.db.scalars(self._sel(MockAdUser).where(MockAdUser.cn == cn)).all()
         return any(parent_dn(m.dn).lower() == ou_dn.lower() for m in rows)
 
     def attr_exists(self, attr: str, value: str) -> bool:
         if not value:
             return False
         if attr == "userPrincipalName":
-            return bool(self.db.scalar(select(MockAdUser.id).where(MockAdUser.upn == value)))
+            return bool(self.db.scalar(self._sel(MockAdUser.id).where(MockAdUser.upn == value)))
         if attr == "mail":
-            return bool(self.db.scalar(select(MockAdUser.id).where(MockAdUser.mail == value)))
+            return bool(self.db.scalar(self._sel(MockAdUser.id).where(MockAdUser.mail == value)))
         if attr == "sAMAccountName":
-            return bool(self.db.scalar(select(MockAdUser.id).where(MockAdUser.sam == value)))
+            return bool(self.db.scalar(self._sel(MockAdUser.id).where(MockAdUser.sam == value)))
         if attr == "displayName":
-            return bool(self.db.scalar(select(MockAdUser.id).where(MockAdUser.display_name == value)))
+            return bool(self.db.scalar(self._sel(MockAdUser.id).where(MockAdUser.display_name == value)))
         if attr == "employeeID":
-            rows = self.db.scalars(select(MockAdUser.attributes)).all()
+            rows = self.db.scalars(self._sel(MockAdUser.attributes)).all()
             return any((a or {}).get("employee_id") == value for a in rows)
         raise DirectoryError(f"Unsupported attribute {attr}")
 
@@ -201,7 +234,7 @@ class MockDirectory:
         return dn
 
     def inspect_user(self, sam: str) -> dict | None:
-        m = self.db.scalar(select(MockAdUser).where(func.lower(MockAdUser.sam) == sam.lower()))
+        m = self.db.scalar(self._sel(MockAdUser).where(func.lower(MockAdUser.sam) == sam.lower()))
         if not m:
             return None
         oc = (m.attributes or {}).get("object_class", "user")
@@ -235,5 +268,5 @@ class MockDirectory:
     def authenticate(self, sam: str, password: str) -> bool:
         if not password:
             return False
-        m = self.db.scalar(select(MockAdUser).where(MockAdUser.sam == sam))
+        m = self.db.scalar(self._sel(MockAdUser).where(MockAdUser.sam == sam))
         return bool(m and m.enabled and not m.locked and verify_password(password, m.password_hash))

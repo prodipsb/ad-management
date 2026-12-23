@@ -173,7 +173,7 @@ def validate_job(job_id: int) -> None:
 
         user = db.get(AppUser, job.uploaded_by) if job.uploaded_by else None
         scopes = user_ou_scopes(user) if user else []
-        s = load_ad_settings(db)
+        s = load_ad_settings(db, job.domain_id)
         rules = NamingRules.from_settings(s)
         templates = {t.name.lower(): t for t in db.scalars(select(UserTemplate))}
         rows = db.scalars(select(ImportRow).where(ImportRow.job_id == job_id).order_by(ImportRow.row_no)).all()
@@ -261,7 +261,7 @@ def execute_job(job_id: int) -> None:
         job.created_count = job.failed_count = 0
         db.commit()
 
-        s = load_ad_settings(db)
+        s = load_ad_settings(db, job.domain_id)
         templates = {t.name.lower(): t for t in db.scalars(select(UserTemplate))}
         rows = db.scalars(
             select(ImportRow)
