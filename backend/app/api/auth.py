@@ -11,6 +11,7 @@ from pydantic import BaseModel
 from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
+from app.core.clock import utcnow
 from app.core.config import settings
 from app.core.deps import client_ip, get_current_user, user_ou_scopes, user_permissions
 from app.core.redis import get_redis
@@ -98,7 +99,7 @@ def _issue(db: Session, user: AppUser, request: Request, resp: Response) -> None
         RefreshToken(
             user_id=user.id,
             token_hash=token_hash(refresh),
-            expires_at=datetime.utcnow() + timedelta(days=settings.refresh_token_days),
+            expires_at=utcnow() + timedelta(days=settings.refresh_token_days),
             user_agent=(request.headers.get("user-agent") or "")[:255],
             ip=client_ip(request),
         )
@@ -132,7 +133,7 @@ def login(body: LoginIn, request: Request, response: Response, db: Session = Dep
     if not user.is_active:
         dummy_verify()
         raise bad
-    if user.locked_until and user.locked_until > datetime.utcnow():
+    if user.locked_until and user.locked_until > utcnow():
         raise HTTPException(status.HTTP_423_LOCKED, "Account is locked. Try again later or ask an admin.")
 
     if user.auth_source == "ad":
@@ -147,7 +148,7 @@ def login(body: LoginIn, request: Request, response: Response, db: Session = Dep
     if not ok:
         user.failed_logins += 1
         if user.failed_logins >= settings.max_login_attempts:
-            user.locked_until = datetime.utcnow() + timedelta(minutes=settings.lockout_minutes)
+            user.locked_until = utcnow() + timedelta(minutes=settings.lockout_minutes)
             user.failed_logins = 0
         db.commit()
         audit(user, "auth.login", "app_user", user.username, result="failure", message="bad password", ip=ip)
@@ -164,7 +165,7 @@ def login(body: LoginIn, request: Request, response: Response, db: Session = Dep
 
     user.failed_logins = 0
     user.locked_until = None
-    user.last_login_at = datetime.utcnow()
+    user.last_login_at = utcnow()
     db.commit()
     _issue(db, user, request, response)
     audit(user, "auth.login", "app_user", user.username, ip=ip)
@@ -185,16 +186,16 @@ def refresh(request: Request, response: Response, db: Session = Depends(get_db))
         db.execute(
             update(RefreshToken)
             .where(RefreshToken.user_id == rt.user_id, RefreshToken.revoked_at.is_(None))
-            .values(revoked_at=datetime.utcnow())
+            .values(revoked_at=utcnow())
         )
         db.commit()
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Session revoked")
-    if rt.expires_at < datetime.utcnow():
+    if rt.expires_at < utcnow():
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Session expired")
     user = db.get(AppUser, rt.user_id)
     if not user or not user.is_active:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Invalid session")
-    rt.revoked_at = datetime.utcnow()
+    rt.revoked_at = utcnow()
     db.commit()
     _issue(db, user, request, response)
     return me_payload(user)
@@ -206,7 +207,7 @@ def logout(request: Request, response: Response, db: Session = Depends(get_db)):
     if token:
         rt = db.scalar(select(RefreshToken).where(RefreshToken.token_hash == token_hash(token)))
         if rt and not rt.revoked_at:
-            rt.revoked_at = datetime.utcnow()
+            rt.revoked_at = utcnow()
             db.commit()
     _clear_cookies(response)
     return {"ok": True}

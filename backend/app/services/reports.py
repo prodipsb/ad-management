@@ -13,6 +13,7 @@ from typing import Callable
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
+from app.core.clock import utcnow
 from app.core.deps import user_ou_scopes
 from app.models import (
     AdSettings,
@@ -135,18 +136,18 @@ def r_users(db, s, user, p):
 
 def r_stale(db, s, user, p):
     days = _int_param(p, "days", 90, 7, 3650)
-    cut = datetime.utcnow() - timedelta(days=days)
+    cut = utcnow() - timedelta(days=days)
     stmt = _users(db, s, user).where(DirectoryUser.enabled.is_(True), DirectoryUser.last_logon.is_not(None),
                                      DirectoryUser.last_logon < cut)
     cols = ["Login", "Display name", "Department", "Last logon", "Days since logon", "OU"]
-    rows = [[u.sam, u.display_name, u.department, _dt(u.last_logon), (datetime.utcnow() - u.last_logon).days,
+    rows = [[u.sam, u.display_name, u.department, _dt(u.last_logon), (utcnow() - u.last_logon).days,
              _ou(u.dn)] for u in db.scalars(stmt.order_by(DirectoryUser.last_logon).limit(MAX_ROWS + 1))]
     return cols, rows
 
 
 def r_never(db, s, user, p):
     days = _int_param(p, "days", 30, 1, 3650)
-    cut = datetime.utcnow() - timedelta(days=days)
+    cut = utcnow() - timedelta(days=days)
     stmt = _users(db, s, user).where(DirectoryUser.enabled.is_(True), DirectoryUser.last_logon.is_(None),
                                      or_(DirectoryUser.when_created.is_(None), DirectoryUser.when_created < cut))
     cols = ["Login", "Display name", "Department", "Created", "OU"]
@@ -291,7 +292,7 @@ def run(db: Session, s: AdSettings, user: AppUser, key: str, params: dict) -> di
 # ---------------------------------------------------------------- export
 def export(result: dict, fmt: str, domain: str, params: dict) -> tuple[bytes, str, str]:
     cols, rows = result["columns"], [[_safe(c) for c in r] for r in result["rows"]]
-    base = f"{result['key']}-{domain}-{datetime.utcnow():%Y%m%d}".replace(" ", "_")
+    base = f"{result['key']}-{domain}-{utcnow():%Y%m%d}".replace(" ", "_")
     if fmt == "csv":
         return to_csv(cols, rows), f"{base}.csv", "text/csv"
     if fmt == "xlsx":
@@ -316,7 +317,7 @@ def to_pdf(result: dict, domain: str, params: dict) -> bytes:
     doc = SimpleDocTemplate(buf, pagesize=landscape(A4), leftMargin=24, rightMargin=24, topMargin=24, bottomMargin=24,
                             title=result["title"])
     shown = result["rows"][:PDF_MAX_ROWS]
-    meta = [f"Domain: {domain}", f"Generated: {datetime.utcnow():%Y-%m-%d %H:%M} UTC", f"Rows: {len(result['rows'])}"]
+    meta = [f"Domain: {domain}", f"Generated: {utcnow():%Y-%m-%d %H:%M} UTC", f"Rows: {len(result['rows'])}"]
     if result.get("data_as_of"):
         meta.append(f"Directory data as of last sync: {_dt(result['data_as_of'])} UTC")
     shown_params = {k: v for k, v in params.items() if v}

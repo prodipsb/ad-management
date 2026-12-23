@@ -4,6 +4,7 @@ from types import SimpleNamespace
 import pytest
 from fastapi.testclient import TestClient
 
+from app.core.clock import utcnow
 from app.core.deps import get_current_user
 from app.db import get_db
 from app.main import app
@@ -110,7 +111,7 @@ def test_only_one_run_at_a_time_and_stale_runs_are_replaced(db, settings_row):
     with pytest.raises(WorkflowError) as e:
         sync.start_run(db, DOM, "manual", "b")
     assert e.value.status == 409
-    first.started_at = datetime.utcnow() - timedelta(hours=3)
+    first.started_at = utcnow() - timedelta(hours=3)
     db.commit()
     second = sync.start_run(db, DOM, "scheduled")
     db.refresh(first)

@@ -220,10 +220,12 @@ class ImportRow(Base):
 class AuditLog(Base):
     __tablename__ = "audit_logs"
 
-    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    id: Mapped[int] = mapped_column(BigInteger().with_variant(Integer, "sqlite"), primary_key=True)
     actor_id: Mapped[int | None] = mapped_column(Integer, index=True)
     actor_username: Mapped[str] = mapped_column(String(64), default="")
     actor_ip: Mapped[str] = mapped_column(String(64), default="")
+    # No foreign key on purpose: audit history must outlive anything that happens to the domain row.
+    domain_id: Mapped[int | None] = mapped_column(Integer, index=True)
     action: Mapped[str] = mapped_column(String(64), index=True)
     target_type: Mapped[str] = mapped_column(String(32), default="")
     target: Mapped[str] = mapped_column(String(512), default="", index=True)

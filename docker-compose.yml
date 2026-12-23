@@ -24,6 +24,7 @@ x-backend-env: &backend-env
   AD_GROUPS_OU: ${AD_GROUPS_OU:-}
   AD_CA_CERT_FILE: /etc/ssl/ad/ad-ca.pem
   SOD_ENFORCE: ${SOD_ENFORCE:-true}
+  ALLOW_DIRECT_BULK_CREATE: ${ALLOW_DIRECT_BULK_CREATE:-false}
   SMTP_HOST: ${SMTP_HOST:-}
   SMTP_PORT: ${SMTP_PORT:-587}
   SMTP_TLS_MODE: ${SMTP_TLS_MODE:-starttls}

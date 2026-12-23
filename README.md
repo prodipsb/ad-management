@@ -229,7 +229,7 @@ and their direct members (nested groups are not expanded).
 Per domain, AD writes can run on a Windows host instead of in the backend: a PowerShell agent pulls jobs over HTTPS,
 creates accounts with `New-ADObject -Type inetOrgPerson`, and enforces its own OU/group/class limits. Manage workers
 under Admin → AD workers (permission `worker.manage`; grant it to roles on an existing install). Files are in
-`worker/windows/`; setup, protocol and limits are in [docs/worker.md](docs/worker.md).
+`worker/windows/`; before production follow the [lab validation checklist](docs/lab-validation.md); setup, protocol and limits are in [docs/worker.md](docs/worker.md).
 
 ### Windows security events and alerts (optional)
 The worker can read lockouts, failed logons, account changes and group changes from the DCs; the backend turns them
@@ -241,6 +241,5 @@ are not added to existing roles on upgrade.
 ### Known gaps against the brief
 AD writes use LDAPS from the backend unless a domain is switched to the optional Windows PowerShell worker
 (see below; not yet validated on a real Windows domain controller);
-no webhook/SIEM alert output; no group creation/deletion or nested-group view; no MFA enforcement for privileged roles. The previous `ad.import.create` bulk
-creation path still exists for roles that hold it and bypasses the approval workflow: remove that permission from roles
-other than Admin once the workflow is adopted. Existing databases keep their old `Supervisor` role permissions.
+no webhook/SIEM alert output; no group creation/deletion or nested-group view; no MFA enforcement for privileged roles. Direct CSV bulk creation (`ad.import.create`) skips the approval workflow, so it is disabled by default
+(`ALLOW_DIRECT_BULK_CREATE=false`); check-only imports still work and bulk creation goes through Requests. Existing databases keep their old role permissions: after an upgrade run `docker compose exec backend python -m app.seed --grant-default-permissions` (dry run, lists what the built-in roles are missing) and add `--apply` once you have reviewed it. It only adds, and never touches Admin or custom roles.

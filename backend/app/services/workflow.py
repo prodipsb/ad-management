@@ -14,6 +14,7 @@ from datetime import datetime
 from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
+from app.core.clock import utcnow
 from app.core.config import settings
 from app.models import ProvisionRequest, RequestDecision, SuggestionVersion
 
@@ -95,7 +96,7 @@ def _supersede(db: Session, req: ProvisionRequest, actions: tuple[str, ...]) -> 
         update(RequestDecision)
         .where(RequestDecision.request_id == req.id, RequestDecision.action.in_(actions),
                RequestDecision.superseded_at.is_(None))
-        .values(superseded_at=datetime.utcnow())
+        .values(superseded_at=utcnow())
     )
 
 
@@ -298,7 +299,7 @@ def mark_provisioned(db: Session, req: ProvisionRequest, actor, *, guid: str, si
     req.ad_guid, req.ad_sid, req.ad_dn = guid, sid, dn
     req.provisioned_version = version_no
     req.provisioned_by = name
-    req.provisioned_at = datetime.utcnow()
+    req.provisioned_at = utcnow()
     req.last_error = None
     db.flush()
 

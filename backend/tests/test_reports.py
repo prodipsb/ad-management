@@ -3,6 +3,7 @@ from datetime import datetime, timedelta
 import pytest
 from fastapi.testclient import TestClient
 
+from app.core.clock import utcnow
 from app.core.deps import get_current_user
 from app.db import get_db
 from app.main import app
@@ -11,7 +12,7 @@ from app.services import monitoring, reports, workflow
 from tests.conftest import DOM, make_user
 from tests.test_sync import Dir, go, person
 
-NOW = datetime.utcnow()
+NOW = utcnow()
 DA = "CN=Domain Admins,CN=Users,DC=example,DC=test"
 VPN = "CN=VPN Users,OU=Groups,DC=example,DC=test"
 OTHER_OU = "CN=Zed,OU=Other,DC=example,DC=test"

@@ -93,7 +93,8 @@ sets.
 5. Set `SMTP_*` in `.env` (there is no UI for it) for temporary-password delivery, then `docker compose up -d backend worker`.
    Password reset refuses to run without it.
 6. Directory sync page: switch **Sync automatically** on for each domain.
-7. Optional: run AD writes on a Windows PowerShell worker instead of in the backend ([worker.md](worker.md)). Grant `worker.manage` to the roles that should manage it (existing installs do not get new permissions automatically).
+7. After upgrading an existing install, run `python -m app.seed --grant-default-permissions` in the backend container (dry run) and review it; add `--apply` to grant missing default permissions to the built-in roles.
+8. Optional: run AD writes on a Windows PowerShell worker instead of in the backend ([worker.md](worker.md)). Grant `worker.manage` to the roles that should manage it (existing installs do not get new permissions automatically).
 
 ## Operating
 

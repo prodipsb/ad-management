@@ -11,6 +11,7 @@ import pandas as pd
 from openpyxl import Workbook
 from sqlalchemy import select
 
+from app.core.clock import utcnow
 from app.core.config import settings
 from app.core.deps import user_ou_scopes
 from app.core.redis import get_redis
@@ -165,7 +166,7 @@ def validate_job(job_id: int) -> None:
         if not job:
             return
         job.status = "validating"
-        job.started_at = datetime.utcnow()
+        job.started_at = utcnow()
         job.finished_at = None
         job.processed = job.ok_count = job.warn_count = job.error_count = 0
         job.message = None
@@ -241,7 +242,7 @@ def validate_job(job_id: int) -> None:
         job.message = f"Unexpected error: {e}"
     finally:
         if job:
-            job.finished_at = datetime.utcnow()
+            job.finished_at = utcnow()
             db.commit()
         db.close()
 
@@ -253,10 +254,15 @@ def execute_job(job_id: int) -> None:
         job = db.get(ImportJob, job_id)
         if not job or job.mode != "create":
             return
+        if not settings.allow_direct_bulk_create:  # re-checked here: a job queued before the switch must not run
+            job.status = "failed"
+            job.message = "Direct bulk creation is switched off."
+            db.commit()
+            return
         user = db.get(AppUser, job.uploaded_by) if job.uploaded_by else None
         scopes = user_ou_scopes(user) if user else []
         job.status = "executing"
-        job.started_at = datetime.utcnow()
+        job.started_at = utcnow()
         job.finished_at = None
         job.created_count = job.failed_count = 0
         db.commit()
@@ -295,11 +301,11 @@ def execute_job(job_id: int) -> None:
                             passwords.append(
                                 {"DisplayName": new_user.display_name, "Login": new_user.sam, "UPN": new_user.upn, "Password": pw}
                             )
-                        audit(user, "ad.user.create", "ad_user", dn, {"sam": new_user.sam, "import_job": job_id})
+                        audit(user, "ad.user.create", "ad_user", dn, {"sam": new_user.sam, "import_job": job_id}, domain_id=job.domain_id)
                     except DirectoryError as e:
                         r.create_status, r.create_message = "failed", str(e)
                         job.failed_count += 1
-                        audit(user, "ad.user.create", "ad_user", new_user.sam, {"import_job": job_id}, "failure", str(e))
+                        audit(user, "ad.user.create", "ad_user", new_user.sam, {"import_job": job_id}, "failure", str(e), domain_id=job.domain_id)
                 job.processed += 1
                 db.commit()
         finally:
@@ -309,7 +315,7 @@ def execute_job(job_id: int) -> None:
                 job.has_passwords = True
         job.status = "done"
         audit(user, "ad.import.execute", "import_job", str(job_id),
-              {"created": job.created_count, "failed": job.failed_count})
+              {"created": job.created_count, "failed": job.failed_count}, domain_id=job.domain_id)
     except DirectoryError as e:
         db.rollback()
         job = db.get(ImportJob, job_id)
@@ -323,7 +329,7 @@ def execute_job(job_id: int) -> None:
         job.message = f"Unexpected error: {e}"
     finally:
         if job:
-            job.finished_at = datetime.utcnow()
+            job.finished_at = utcnow()
             db.commit()
         db.close()
 

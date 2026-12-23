@@ -10,6 +10,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 
+from app.core.clock import utcnow
 from app.core.deps import client_ip, require
 from app.core.domains import domain_for
 from app.db import SessionLocal, get_db
@@ -41,7 +42,7 @@ def worker_auth(request: Request, authorization: str | None = Header(None), db: 
     dom = db.get(AdSettings, w.domain_id)
     if not dom or not dom.is_active:
         raise HTTPException(409, "The worker's domain is disabled.")
-    w.last_seen_at = datetime.utcnow()
+    w.last_seen_at = utcnow()
     w.last_seen_ip = client_ip(request)[:64]
     db.commit()
     return w
@@ -96,7 +97,7 @@ class EventBatch(BaseModel):
 def post_events(body: EventBatch, w: AdWorker = Depends(worker_auth), db: Session = Depends(get_db)):
     """An empty batch is a valid 'collector is alive' signal."""
     dom = db.get(AdSettings, w.domain_id)
-    w.events_polled_at, w.events_error = datetime.utcnow(), body.error
+    w.events_polled_at, w.events_error = utcnow(), body.error
     db.commit()
     if not dom.event_collection:
         return {"accepted": 0, "duplicates": 0, "rejected": 0, "alerts": 0, "collecting": False}
@@ -117,7 +118,7 @@ def _claim_once(worker_id: int):
             # The secret expired: running without it is impossible, so fail the job now.
             from sqlalchemy import update
             db.execute(update(AdJob).where(AdJob.id == job.id, AdJob.status == "claimed").values(
-                status="failed", error="The one-time password was no longer available.", finished_at=datetime.utcnow()))
+                status="failed", error="The one-time password was no longer available.", finished_at=utcnow()))
             db.commit()
             return None
         return {"id": job.id, "op": job.op, "payload": job.payload, "password": password}
@@ -178,7 +179,7 @@ def post_result(job_id: int, body: ResultIn, request: Request, w: AdWorker = Dep
     audit(None, _AUDIT_ACTION.get(job.op, "worker.ad." + job.op), "ad_job", f"{job.id}:{target}",
           {"worker": w.name, "domain_id": job.domain_id}, result="success" if body.ok else "failure",
           message=None if body.ok else (body.error or "")[:500], ip=client_ip(request),
-          actor_username=f"worker:{w.name}")
+          actor_username=f"worker:{w.name}", domain_id=job.domain_id)
     return {"ok": True}
 
 

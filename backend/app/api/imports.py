@@ -69,7 +69,13 @@ def _get_job(db: Session, job_id: int, user: AppUser) -> ImportJob:
     return j
 
 
+DIRECT_CREATE_OFF = ("Direct bulk creation is switched off because it skips SOC review and Production approval. "
+                     "Upload the file under Requests instead (or set ALLOW_DIRECT_BULK_CREATE=true to re-enable it).")
+
+
 def _require_mode_permission(user: AppUser, mode: str) -> None:
+    if mode == "create" and not settings.allow_direct_bulk_create:
+        raise HTTPException(409, DIRECT_CREATE_OFF)
     needed = "ad.import.create" if mode == "create" else "ad.import.check"
     if needed not in user_permissions(user):
         raise HTTPException(403, f"Missing permission: {needed}")
@@ -110,7 +116,7 @@ async def upload(request: Request, file: UploadFile = File(...), mode: str = For
     job = await run_in_threadpool(save)
     await request.app.state.arq.enqueue_job("validate", job.id)
     audit(user, "ad.import.upload", "import_job", str(job.id), {"file": job.file_name, "rows": job.total, "mode": mode},
-          ip=client_ip(request))
+          ip=client_ip(request), domain_id=job.domain_id)
     return _job_out(job)
 
 
@@ -201,6 +207,8 @@ async def revalidate(job_id: int, request: Request, db: Session = Depends(get_db
 @router.post("/{job_id}/execute")
 async def execute(job_id: int, request: Request, db: Session = Depends(get_db),
                   user: AppUser = Depends(require_any("ad.import.create"))):
+    if not settings.allow_direct_bulk_create:
+        raise HTTPException(409, DIRECT_CREATE_OFF)
     j = await run_in_threadpool(_get_job, db, job_id, user)
     if j.mode != "create":
         raise HTTPException(400, "This is a check-only import. Upload it again in Create mode to create users.")
@@ -214,7 +222,7 @@ async def execute(job_id: int, request: Request, db: Session = Depends(get_db),
     j.status = "queued"
     await run_in_threadpool(db.commit)
     await request.app.state.arq.enqueue_job("execute", j.id)
-    audit(user, "ad.import.execute_request", "import_job", str(j.id), ip=client_ip(request))
+    audit(user, "ad.import.execute_request", "import_job", str(j.id), ip=client_ip(request), domain_id=j.domain_id)
     return _job_out(j)
 
 
@@ -243,7 +251,8 @@ def download_passwords(job_id: int, request: Request, db: Session = Depends(get_
         raise HTTPException(410, "Passwords were already downloaded or have expired (24 h).")
     j.has_passwords = False
     db.commit()
-    audit(user, "ad.import.passwords_download", "import_job", str(j.id), {"count": len(data)}, ip=client_ip(request))
+    audit(user, "ad.import.passwords_download", "import_job", str(j.id), {"count": len(data)}, ip=client_ip(request),
+          domain_id=j.domain_id)
     cols = ["DisplayName", "Login", "UPN", "Password"]
     content = svc.to_xlsx(cols, [[svc._safe(d[c]) for c in cols] for d in data], "Passwords")
     return Response(content, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -258,5 +267,5 @@ def delete_job(job_id: int, request: Request, db: Session = Depends(get_db),
         raise HTTPException(409, "The job is running.")
     db.delete(j)
     db.commit()
-    audit(user, "ad.import.delete", "import_job", str(job_id), ip=client_ip(request))
+    audit(user, "ad.import.delete", "import_job", str(job_id), ip=client_ip(request), domain_id=j.domain_id)
     return {"ok": True}

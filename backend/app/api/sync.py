@@ -94,7 +94,8 @@ async def run_now(body: RunIn, request: Request, domain_id: int | None = None, d
     except WorkflowError as e:
         raise HTTPException(e.status, e.message)
     await request.app.state.arq.enqueue_job("sync_domain", run.id)
-    audit(user, "sync.run", "domain", s.name, {"run": run.id, "force": body.force}, ip=client_ip(request))
+    audit(user, "sync.run", "domain", s.name, {"run": run.id, "force": body.force}, ip=client_ip(request),
+          domain_id=s.id)
     return _run_out(run)
 
 

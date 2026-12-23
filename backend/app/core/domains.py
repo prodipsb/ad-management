@@ -1,11 +1,18 @@
 """Which AD domains a caller may touch. Enforced on the server for every domain-bound endpoint."""
 
+from contextvars import ContextVar
+
 from fastapi import HTTPException
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.deps import user_permissions
 from app.models import AdSettings, AppUser, user_domains
+
+
+# The domain the current request/job is acting on. audit() records it, so entries can be filtered per domain.
+# Set by domain_for in synchronous handlers; async handlers and background jobs pass domain_id to audit() explicitly.
+current_domain: ContextVar[int | None] = ContextVar("current_domain", default=None)
 
 
 def sees_all_domains(user: AppUser) -> bool:
@@ -27,6 +34,7 @@ def domain_for(db: Session, user: AppUser, domain_id: int | None, *, allow_inact
         allowed = accessible_domains(db, user, include_inactive=allow_inactive)
         if not allowed:
             raise HTTPException(403, "You have not been given access to any domain.")
+        current_domain.set(allowed[0].id)
         return allowed[0]  # default domain first, if they can use it
     s = db.get(AdSettings, domain_id)
     # Same answer for "does not exist" and "not yours": domains are not enumerable by id.
@@ -34,6 +42,7 @@ def domain_for(db: Session, user: AppUser, domain_id: int | None, *, allow_inact
         raise HTTPException(404, "Domain not found.")
     if not s.is_active and not allow_inactive:
         raise HTTPException(409, "This domain is disabled.")
+    current_domain.set(s.id)
     return s
 
 

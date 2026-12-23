@@ -63,7 +63,7 @@ view to IT Admin, SOC and Auditor, and manage to SOC; existing roles are not cha
 
 ## Limits
 
-* Verified with a stubbed `Get-WinEvent` and sample event XML, not a real DC. Field names follow Microsoft's documented
+* Verified with a stubbed `Get-WinEvent` and sample event XML, not a real DC (the lab checklist is [lab-validation.md](lab-validation.md)). Field names follow Microsoft's documented
   event schemas, but check the Events tab against a real DC before relying on a rule (especially 4740's caller
   computer, 4625 status codes and the group events' `MemberName`).
 * Only the Security log of AD domain controllers is covered; there is no endpoint, VPN or Exchange telemetry.

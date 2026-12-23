@@ -3,6 +3,7 @@ from datetime import datetime, timedelta
 import pytest
 from fastapi.testclient import TestClient
 
+from app.core.clock import utcnow
 from app.core.deps import get_current_user
 from app.db import get_db
 from app.main import app
@@ -217,7 +218,7 @@ def test_worker_event_endpoints(client, db, dom):
 
 
 def test_alert_api_permissions_and_flow(client, db, dom):
-    svc.ingest(db, dom, "dc01", [ev(1, 4728, 0, group="Domain Admins", member_dn="CN=e,DC=x", actor="m")], datetime.utcnow())
+    svc.ingest(db, dom, "dc01", [ev(1, 4728, 0, group="Domain Admins", member_dn="CN=e,DC=x", actor="m")], utcnow())
     viewer = make_user(db, "viewer", ["alert.view"])
     mgr = make_user(db, "mgr", ["alert.view", "alert.manage"])
     nobody = make_user(db, "nobody", ["ad.user.view"])

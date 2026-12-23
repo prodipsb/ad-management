@@ -6,6 +6,7 @@ from datetime import datetime, timedelta
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from app.core.clock import utcnow
 from app.core.deps import user_permissions
 from app.models import AdSettings, AppUser, AuditLog, DirectoryUser, PasswordResetLog, ProvisionRequest, SyncRun
 from app.services import reports, workflow
@@ -20,7 +21,7 @@ def _f(id_, sev, title, count, detail, report=None, params=None):
 
 
 def overview(db: Session, s: AdSettings, user: AppUser, stale_days: int = 90, now: datetime | None = None) -> dict:
-    now = now or datetime.utcnow()
+    now = now or utcnow()
     perms = user_permissions(user)
     findings: list[dict] = []
 

@@ -100,8 +100,9 @@ and the people who can use it are the assets that matter. Statements below descr
 - [ ] Certificate verification **on** for every LDAPS domain; `certs/ad-ca.pem` is the domain CA only.
 - [ ] Service account delegated to the managed OUs only, for `inetOrgPerson` creation and the listed attributes; not Domain Admin.
 - [ ] Groups OU set for every domain; inetOrgPerson validation completed per domain.
-- [ ] Roles reviewed: `ad.import.create` (direct bulk creation, bypasses the approval workflow) only for Admin;
-      `domain.manage`, `rbac.*`, `settings.manage` only for Admin; monitoring roles carry an OU scope.
+- [ ] `ALLOW_DIRECT_BULK_CREATE` is `false` (default). It re-enables the old CSV path that creates accounts without
+      SOC review or Production approval; if you turn it on, `ad.import.create` should be held by Admin only.
+- [ ] Roles reviewed: `domain.manage`, `rbac.*`, `settings.manage` only for Admin; monitoring roles carry an OU scope.
 - [ ] `SOD_ENFORCE=true`.
 - [ ] Host firewall: only 80/443 inbound; MariaDB, Redis, backend not published (`docker compose ps` shows no host ports for them).
 - [ ] MariaDB image pinned; automated backups running, copied off-host, and a restore verified.
@@ -121,11 +122,15 @@ and the people who can use it are the assets that matter. Statements below descr
 * **Event collection and alerting are optional and basic** ([alerts.md](alerts.md)): a fixed set of DC Security-log
   events, a handful of rules, e-mail only (no SIEM/webhook, no paging, no endpoint telemetry). Verified with stubbed
   events, not a real DC. Application events (web logins, resets) are in the audit log, not alerts.
-* **Audit log is not tamper-evident** and carries no domain column (some entries record the domain in their details).
+* **Audit log is not tamper-evident** (rows can be changed by anyone with database access; forward it to a log store you
+  trust). Entries carry a domain id from the upgrade that added it; older entries have none (filter shows only new ones).
+  `audit.view` is global: it is not limited to the domains a person can otherwise use.
 * **Redis has no password or TLS** and no persistence; acceptable only because it is not reachable from outside the
   compose network.
 * **No automated dependency or image scanning** in this repository.
-* **Legacy path:** `ad.import.create` bulk creation does not go through the approval workflow.
+* **Legacy path:** direct CSV bulk creation (`ad.import.create`) bypasses the approval workflow. It is now **off by
+  default** (`ALLOW_DIRECT_BULK_CREATE=false`, refused at upload, execute and in the worker); turning it back on is an
+  explicit decision.
 * **`ENCRYPTION_KEY` rotation** needs manual re-entry of secrets (no re-encryption tool).
 * Production Active Directory behaviour of `inetOrgPerson` creation was verified on a lab Samba AD only; the checklist
   in `docs/ad-validation/` must be completed against the real domain before the first production write.

@@ -36,6 +36,9 @@ class Settings(BaseSettings):
 
     # Separation of duties: confirmer != approver, approver != provisioner, creator != approver
     sod_enforce: bool = True
+    # The old bulk-import path creates AD accounts directly, without SOC review or Production approval.
+    # Off by default; the approval workflow (Requests) is the supported way to create accounts.
+    allow_direct_bulk_create: bool = False
 
     # Exchange / SMTP (password-reset delivery). Leave smtp_host empty to disable e-mail.
     smtp_host: str = ""

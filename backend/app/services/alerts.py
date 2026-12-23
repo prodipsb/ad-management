@@ -12,6 +12,7 @@ from datetime import datetime, timedelta, timezone
 from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
+from app.core.clock import utcnow
 from app.models import AdSettings, AdWorker, Alert, SecurityEvent
 from app.services import mailer
 from app.services.ad.base import PRIVILEGED_GROUPS
@@ -97,7 +98,7 @@ def _clip(v, n: int) -> str:
 
 def ingest(db: Session, s: AdSettings, source_host: str, raw_events: list[dict], now: datetime | None = None) -> dict:
     """Stores new events (idempotent on host + record id) and evaluates the rules on them."""
-    now = now or datetime.utcnow()
+    now = now or utcnow()
     source_host = _clip(source_host, 128).lower()
     known = set(db.scalars(select(SecurityEvent.record_id).where(
         SecurityEvent.domain_id == s.id, SecurityEvent.source_host == source_host,
@@ -230,7 +231,7 @@ def evaluate(db: Session, s: AdSettings, events: list[SecurityEvent], now: datet
 
 # ------------------------------------------------------------------------------------------------ collector health
 def check_collectors(db: Session, now: datetime | None = None) -> int:
-    now = now or datetime.utcnow()
+    now = now or utcnow()
     n = 0
     for s in db.scalars(select(AdSettings).where(AdSettings.is_active.is_(True))):
         workers = db.scalars(select(AdWorker).where(AdWorker.domain_id == s.id, AdWorker.is_active.is_(True))).all()
@@ -266,7 +267,7 @@ def _body(s: AdSettings, a: Alert) -> str:
 
 
 def send_pending(db: Session, now: datetime | None = None) -> int:
-    now = now or datetime.utcnow()
+    now = now or utcnow()
     if not mailer.enabled():
         return 0
     sent = 0
@@ -295,14 +296,14 @@ def send_pending(db: Session, now: datetime | None = None) -> int:
 
 
 def purge(db: Session, now: datetime | None = None) -> None:
-    now = now or datetime.utcnow()
+    now = now or utcnow()
     db.execute(delete(SecurityEvent).where(SecurityEvent.occurred_at < now - EVENT_RETENTION))
     db.execute(delete(Alert).where(Alert.status == "resolved", Alert.handled_at < now - RESOLVED_RETENTION))
     db.commit()
 
 
 def tick(db: Session, now: datetime | None = None) -> dict:
-    now = now or datetime.utcnow()
+    now = now or utcnow()
     out = {"collector_alerts": check_collectors(db, now), "mails": send_pending(db, now)}
     if now.minute == 0:
         purge(db, now)

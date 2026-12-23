@@ -23,7 +23,7 @@ export default function ValidationPage() {
   const [manual, setManual] = useState<string[]>([]);
   const [error, setError] = useState("");
   const [data, setData] = useState<Inspect | null>(null);
-  const status = useQuery({ queryKey: ["validation-status"], queryFn: () => api<Inspect>("/validation/inspect?sam=__none__").catch(() => null) });
+  const status = useQuery({ queryKey: ["validation-status"], queryFn: () => api<{ validated: boolean }>("/validation/status") });
   const inspect = useMutation({ mutationFn: () => api<Inspect>(`/validation/inspect?sam=${encodeURIComponent(sam)}`), onSuccess: (d) => { setData(d); setError(""); }, onError: (e: Error) => setError(e.message) });
   const confirm = useMutation({
     mutationFn: () => api("/validation/confirm", { body: { sam, confirmed_manual: manual } }),

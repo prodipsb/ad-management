@@ -7,6 +7,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
+from app.core.clock import utcnow
 from app.core.deps import client_ip, require
 from app.core.permissions import ADMIN_ROLE, PERMISSIONS
 from app.core.security import generate_password, hash_password, password_policy_error
@@ -47,7 +48,7 @@ def _user_out(u: AppUser) -> dict:
         "is_active": u.is_active,
         "mfa_enabled": u.mfa_enabled,
         "must_change_password": u.must_change_password,
-        "locked": bool(u.locked_until and u.locked_until > datetime.utcnow()),
+        "locked": bool(u.locked_until and u.locked_until > utcnow()),
         "last_login_at": u.last_login_at,
         "created_at": u.created_at,
         "roles": [{"id": r.id, "name": r.name} for r in u.roles],
@@ -174,7 +175,7 @@ def reset_user_password(user_id: int, request: Request, db: Session = Depends(ge
     u.locked_until = None
     u.failed_logins = 0
     db.execute(update(RefreshToken).where(RefreshToken.user_id == u.id, RefreshToken.revoked_at.is_(None))
-               .values(revoked_at=datetime.utcnow()))
+               .values(revoked_at=utcnow()))
     db.commit()
     audit(actor, "app_user.reset_password", "app_user", u.username, ip=client_ip(request))
     return {"temporary_password": pw}

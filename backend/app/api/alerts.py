@@ -7,6 +7,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
+from app.core.clock import utcnow
 from app.core.deps import client_ip, require
 from app.core.domains import domain_for
 from app.db import get_db
@@ -50,7 +51,7 @@ def _handle(alert_id: int, status: str, body: Handle, request: Request, db: Sess
     domain_for(db, user, a.domain_id, allow_inactive=True)  # 404 for domains the caller cannot use
     if a.status == "resolved":
         raise HTTPException(409, "This alert is already resolved.")
-    a.status, a.handled_by, a.handled_at, a.note = status, user.username, datetime.utcnow(), body.note
+    a.status, a.handled_by, a.handled_at, a.note = status, user.username, utcnow(), body.note
     db.commit()
     audit(user, f"alert.{status}", "alert", f"{a.id}:{a.rule}", {"subject": a.subject, "note": body.note}, ip=client_ip(request))
     return _alert_out(a)

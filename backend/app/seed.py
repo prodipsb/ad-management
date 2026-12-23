@@ -102,7 +102,46 @@ def seed_mock_directory(db, base_dn: str, upn_suffix: str) -> None:
     log.info("Seeded mock directory with %d users", len(MOCK_USERS))
 
 
+def grant_default_permissions(db, dry_run: bool = True) -> list[tuple[str, str]]:
+    """Adds permissions that the built-in roles have by default but an upgraded install lacks.
+
+    Purely additive and never touches Admin or custom roles. It cannot tell "never had it" from "an administrator
+    removed it on purpose", so it is a command someone runs and reviews (default: dry run), not part of start-up."""
+    perms = {p.code: p for p in db.scalars(select(Permission))}
+    granted: list[tuple[str, str]] = []
+    for name, (_desc, codes) in DEFAULT_ROLES.items():
+        if name == ADMIN_ROLE:
+            continue
+        role = db.scalar(select(Role).where(Role.name == name))
+        if role is None:
+            continue
+        have = {p.code for p in role.permissions}
+        for code in codes:
+            if code not in have and code in perms:
+                granted.append((name, code))
+                if not dry_run:
+                    role.permissions.append(perms[code])
+    if not dry_run:
+        db.commit()
+    return granted
+
+
 def main() -> None:
+    import sys
+
+    if "--grant-default-permissions" in sys.argv:
+        db = SessionLocal()
+        try:
+            apply = "--apply" in sys.argv
+            seed_permissions(db)
+            db.commit()
+            changes = grant_default_permissions(db, dry_run=not apply)
+            for role, code in changes:
+                print(f"{'granted' if apply else 'would grant'}: {code} -> {role}")
+            print(f"{len(changes)} change(s)." + ("" if apply else " Dry run; add --apply to make them."))
+        finally:
+            db.close()
+        return
     db = SessionLocal()
     try:
         perms = seed_permissions(db)

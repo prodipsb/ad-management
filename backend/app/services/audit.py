@@ -22,12 +22,18 @@ def audit(
     message: str | None = None,
     ip: str = "",
     actor_username: str | None = None,
+    domain_id: int | None = None,
 ) -> None:
     """Writes in its own session so an audit entry survives a rollback of the caller's work."""
+    from app.core.domains import current_domain
+
+    if domain_id is None:
+        domain_id = current_domain.get()
     db = SessionLocal()
     try:
         db.add(
             AuditLog(
+                domain_id=domain_id,
                 actor_id=actor.id if actor else None,
                 actor_username=actor_username or (actor.username if actor else ""),
                 actor_ip=ip,

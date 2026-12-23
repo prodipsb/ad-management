@@ -95,4 +95,4 @@ token file and restart the task. A worker whose token is rotated or disabled sto
 
 **What these do not prove:** none of it ran against a real domain or on Windows PowerShell 5.1. The AD cmdlet
 calls (parameter names, `New-ADObject -OtherAttributes` with `userAccountControl`, `Get-ADUser -Identity <guid>`
-on `inetOrgPerson` objects, the delegation above) must be validated on a Windows DC in a lab before production use.
+on `inetOrgPerson` objects, the delegation above) must be validated on a Windows DC in a lab before production use: follow [lab-validation.md](lab-validation.md) (it includes `worker/windows/tests/Lab-Preflight.ps1`, a read-only preflight with an opt-in throwaway-account write proof).

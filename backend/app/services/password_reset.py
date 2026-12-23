@@ -5,6 +5,7 @@ from datetime import datetime, timedelta
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from app.core.clock import utcnow
 from app.core.config import settings
 from app.core.deps import user_ou_scopes, user_permissions
 from app.core.security import generate_password
@@ -16,7 +17,7 @@ from app.services.workflow import WorkflowError
 
 
 def _rate_check(db: Session, domain_id: int, actor_id: int, sam: str) -> None:
-    since = datetime.utcnow() - timedelta(hours=1)
+    since = utcnow() - timedelta(hours=1)
     by_actor = db.scalar(select(func.count()).select_from(PasswordResetLog).where(
         PasswordResetLog.requester_id == actor_id, PasswordResetLog.created_at >= since))
     if by_actor >= settings.reset_rate_per_hour:

@@ -4,6 +4,7 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import sessionmaker
 
+from app.core.clock import utcnow
 from app.core.deps import get_current_user
 from app.db import get_db
 from app.main import app
@@ -36,7 +37,7 @@ def client(db, settings_row, sf, monkeypatch, no_side_effects):
 def mk_worker(db, domain_id=1, name="w1", active=True):
     token, digest, hint = q.new_token()
     w = AdWorker(name=name, domain_id=domain_id, token_hash=digest, token_hint=hint, is_active=active,
-                 last_seen_at=datetime.utcnow())
+                 last_seen_at=utcnow())
     db.add(w)
     db.commit()
     return w, token
@@ -139,7 +140,7 @@ def test_a_lost_claim_goes_back_to_the_queue_with_its_password(db, settings_row,
     j = q.enqueue(db, 1, "reset_password", {"guid": "g", "must_change": True}, secret="pw-1")
     assert q.claim(db, a)[0].id == j
     assert q.claim(db, b) is None                       # still leased to a
-    db.query(AdJob).update({"claimed_at": datetime.utcnow() - timedelta(seconds=30)})
+    db.query(AdJob).update({"claimed_at": utcnow() - timedelta(seconds=30)})
     db.commit()
     job, pw = q.claim(db, b)
     assert job.id == j and pw == "pw-1" and job.claimed_by == b.id
@@ -151,7 +152,7 @@ def test_ack_window_closes(db, settings_row):
     w, _ = mk_worker(db)
     j = q.enqueue(db, 1, "unlock", {"guid": "g"})
     q.claim(db, w)
-    db.query(AdJob).update({"claimed_at": datetime.utcnow() - timedelta(seconds=120)})
+    db.query(AdJob).update({"claimed_at": utcnow() - timedelta(seconds=120)})
     db.commit()
     assert q.ack(db, w, j) is False
 
@@ -275,10 +276,10 @@ def test_write_mode_switch_needs_a_live_worker(client, db, settings_row):
     app.dependency_overrides[get_current_user] = lambda: adm
     assert client.put("/api/v1/admin/workers/mode", json={"write_mode": "worker"}).status_code == 409
     w, _ = mk_worker(db)
-    w.last_seen_at = datetime.utcnow() - timedelta(minutes=30)  # stale heartbeat
+    w.last_seen_at = utcnow() - timedelta(minutes=30)  # stale heartbeat
     db.commit()
     assert client.put("/api/v1/admin/workers/mode", json={"write_mode": "worker"}).status_code == 409
-    w.last_seen_at = datetime.utcnow()
+    w.last_seen_at = utcnow()
     db.commit()
     assert client.put("/api/v1/admin/workers/mode", json={"write_mode": "worker"}).status_code == 200
     assert client.delete(f"/api/v1/admin/workers/{w.id}").status_code == 409  # last worker of a worker-mode domain

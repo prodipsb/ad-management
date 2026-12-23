@@ -49,8 +49,9 @@ def downgrade() -> None:
     op.drop_index("ix_mock_ad_users_sam", "mock_ad_users")
     op.create_unique_constraint("sam", "mock_ad_users", ["sam"])
     for table in OWNED:
-        op.drop_index(f"ix_{table}_domain_id", table)
+        # MariaDB will not drop an index that a foreign key still needs: constraint first, then index, then column.
         op.drop_constraint(f"fk_{table}_domain", table, type_="foreignkey")
+        op.drop_index(f"ix_{table}_domain_id", table)
         op.drop_column(table, "domain_id")
     op.drop_table("user_domains")
     op.drop_constraint("uq_ad_settings_name", "ad_settings", type_="unique")

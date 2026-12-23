@@ -17,6 +17,7 @@ from datetime import datetime, timedelta
 from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
+from app.core.clock import utcnow
 from app.models import AdJob, AdWorker
 from app.services import secret_store
 
@@ -50,7 +51,7 @@ def authenticate(db: Session, token: str) -> AdWorker | None:
 
 
 def worker_online(db: Session, domain_id: int, now: datetime | None = None) -> bool:
-    cutoff = (now or datetime.utcnow()) - HEARTBEAT_FRESH
+    cutoff = (now or utcnow()) - HEARTBEAT_FRESH
     return db.scalar(select(AdWorker.id).where(
         AdWorker.domain_id == domain_id, AdWorker.is_active.is_(True), AdWorker.last_seen_at >= cutoff
     ).limit(1)) is not None
@@ -74,7 +75,7 @@ def enqueue(db: Session, domain_id: int, op: str, payload: dict, secret: str | N
 def requeue_unacked(db: Session, domain_id: int) -> int:
     res = db.execute(update(AdJob).where(
         AdJob.domain_id == domain_id, AdJob.status == "claimed",
-        AdJob.claimed_at < datetime.utcnow() - ACK_WINDOW).values(status="queued", claimed_by=None, claimed_at=None))
+        AdJob.claimed_at < utcnow() - ACK_WINDOW).values(status="queued", claimed_by=None, claimed_at=None))
     db.commit()
     return res.rowcount
 
@@ -87,7 +88,7 @@ def claim(db: Session, worker: AdWorker) -> tuple[AdJob, str | None] | None:
         AdJob.domain_id == worker.domain_id, AdJob.status == "queued").order_by(AdJob.id).limit(5)).all()
     for job_id in candidates:
         res = db.execute(update(AdJob).where(AdJob.id == job_id, AdJob.status == "queued").values(
-            status="claimed", claimed_by=worker.id, claimed_at=datetime.utcnow()))
+            status="claimed", claimed_by=worker.id, claimed_at=utcnow()))
         db.commit()
         if res.rowcount == 1:
             job = db.get(AdJob, job_id)
@@ -100,7 +101,7 @@ def ack(db: Session, worker: AdWorker, job_id: int) -> bool:
     """The worker confirms it received the job and is about to run it. False: not (or no longer) its job."""
     res = db.execute(update(AdJob).where(
         AdJob.id == job_id, AdJob.claimed_by == worker.id, AdJob.status == "claimed",
-        AdJob.claimed_at >= datetime.utcnow() - ACK_WINDOW * 4).values(status="running"))
+        AdJob.claimed_at >= utcnow() - ACK_WINDOW * 4).values(status="running"))
     db.commit()
     if res.rowcount == 1:
         secret_store.discard(f"job:{job_id}")
@@ -113,7 +114,7 @@ def complete(db: Session, worker: AdWorker, job_id: int, ok: bool, result: dict 
     res = db.execute(update(AdJob).where(
         AdJob.id == job_id, AdJob.claimed_by == worker.id, AdJob.status == "running",
     ).values(status="done" if ok else "failed", result=result if ok else None,
-             error=None if ok else (error or "worker reported failure")[:2000], finished_at=datetime.utcnow()))
+             error=None if ok else (error or "worker reported failure")[:2000], finished_at=utcnow()))
     db.commit()
     return res.rowcount == 1
 
@@ -122,7 +123,7 @@ def expire_if_unclaimed(db: Session, job_id: int) -> bool:
     """Called by the waiting backend on timeout. Queued or merely leased (never acknowledged) jobs never ran, so they
     can be dropped safely. False means a worker acknowledged it and is running it: the outcome is unknown."""
     res = db.execute(update(AdJob).where(AdJob.id == job_id, AdJob.status.in_(("queued", "claimed"))).values(
-        status="expired", error="no worker picked this job up in time", finished_at=datetime.utcnow()))
+        status="expired", error="no worker picked this job up in time", finished_at=utcnow()))
     db.commit()
     if res.rowcount == 1:
         secret_store.pop(f"job:{job_id}")  # nobody will use it: drop the password
@@ -132,7 +133,7 @@ def expire_if_unclaimed(db: Session, job_id: int) -> bool:
 
 def purge_old(db: Session, days: int = 90) -> int:
     from sqlalchemy import delete
-    res = db.execute(delete(AdJob).where(AdJob.created_at < datetime.utcnow() - timedelta(days=days),
+    res = db.execute(delete(AdJob).where(AdJob.created_at < utcnow() - timedelta(days=days),
                                          AdJob.status.in_(("done", "failed", "expired"))))
     db.commit()
     return res.rowcount

@@ -11,6 +11,7 @@ from datetime import datetime, timedelta
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.core.clock import utcnow
 from app.db import SessionLocal
 from app.models import AdSettings, DirectoryGroup, DirectoryUser, SyncRun
 from app.services.ad import open_directory
@@ -39,7 +40,7 @@ def _cn(dn: str) -> str:
 def start_run(db: Session, domain_id: int, trigger: str, started_by: str = "", force: bool = False) -> SyncRun:
     """Creates the run row; refuses if one is already active for the domain (row lock closes the race)."""
     db.scalar(select(AdSettings.id).where(AdSettings.id == domain_id).with_for_update())
-    now = datetime.utcnow()
+    now = utcnow()
     for r in db.scalars(select(SyncRun).where(SyncRun.domain_id == domain_id,
                                               SyncRun.status.in_(("queued", "running")))):
         if now - r.started_at > STALE_AFTER:
@@ -55,7 +56,7 @@ def start_run(db: Session, domain_id: int, trigger: str, started_by: str = "", f
 
 
 def due(db: Session, s: AdSettings, now: datetime | None = None) -> bool:
-    now = now or datetime.utcnow()
+    now = now or utcnow()
     last = db.scalar(select(SyncRun.started_at).where(SyncRun.domain_id == s.id)
                      .order_by(SyncRun.started_at.desc()).limit(1))
     return last is None or now - last >= timedelta(minutes=s.sync_interval_minutes)
@@ -66,11 +67,11 @@ def next_due(db: Session, s: AdSettings) -> datetime | None:
         return None
     last = db.scalar(select(SyncRun.started_at).where(SyncRun.domain_id == s.id)
                      .order_by(SyncRun.started_at.desc()).limit(1))
-    return (last + timedelta(minutes=s.sync_interval_minutes)) if last else datetime.utcnow()
+    return (last + timedelta(minutes=s.sync_interval_minutes)) if last else utcnow()
 
 
 def _apply(db: Session, d: Directory, run: SyncRun) -> None:
-    now = datetime.utcnow()
+    now = utcnow()
     users = [u for u in d.all_users() if u.guid]
     groups = d.all_groups()  # both fetched before anything is written
 
@@ -170,7 +171,7 @@ def run_sync(db: Session, d: Directory, run: SyncRun) -> SyncRun:
     if run.status == "failed":  # the rollback discarded the counters with the half-built changes
         run.users_added = run.users_changed = run.users_removed = run.groups_added = run.groups_removed = 0
         run.changes, run.changes_total = [], 0
-    run.finished_at = datetime.utcnow()
+    run.finished_at = utcnow()
     db.commit()
     return run
 
@@ -184,13 +185,13 @@ def execute_run(run_id: int) -> None:
             return
         s = db.get(AdSettings, run.domain_id)
         if not s or not s.is_active:
-            run.status, run.error, run.finished_at = "failed", "Domain is disabled or gone.", datetime.utcnow()
+            run.status, run.error, run.finished_at = "failed", "Domain is disabled or gone.", utcnow()
             db.commit()
             return
         try:
             d = open_directory(s)
         except DirectoryError as e:
-            run.status, run.error, run.finished_at = "failed", f"Active Directory: {e}"[:2000], datetime.utcnow()
+            run.status, run.error, run.finished_at = "failed", f"Active Directory: {e}"[:2000], utcnow()
             db.commit()
             return
         try:

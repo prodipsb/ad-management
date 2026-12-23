@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from app.core.clock import utcnow
 from app.core.deps import client_ip, get_active_user, require, require_any, user_permissions
 from app.core.security import encrypt
 from app.db import get_db
@@ -193,8 +194,10 @@ def delete_template(tid: int, request: Request, db: Session = Depends(get_db),
 
 # ------------------------------------------------------------------ audit
 def _audit_query(actor: str | None, action: str | None, result: str | None, q: str | None,
-                 date_from: datetime | None, date_to: datetime | None):
+                 date_from: datetime | None, date_to: datetime | None, domain_id: int | None = None):
     stmt = select(AuditLog)
+    if domain_id is not None:
+        stmt = stmt.where(AuditLog.domain_id == domain_id)
     if actor:
         stmt = stmt.where(AuditLog.actor_username == actor)
     if action:
@@ -212,16 +215,16 @@ def _audit_query(actor: str | None, action: str | None, result: str | None, q: s
 
 def _audit_out(a: AuditLog) -> dict:
     return {"id": a.id, "created_at": a.created_at, "actor": a.actor_username, "ip": a.actor_ip, "action": a.action,
-            "target_type": a.target_type, "target": a.target, "details": a.details, "result": a.result,
+            "domain_id": a.domain_id, "target_type": a.target_type, "target": a.target, "details": a.details, "result": a.result,
             "message": a.message}
 
 
 @router.get("/audit")
 def list_audit(actor: str | None = None, action: str | None = None, result: str | None = None, q: str | None = None,
                date_from: datetime | None = None, date_to: datetime | None = None,
-               page: int = Query(1, ge=1), size: int = Query(50, le=500),
+               domain_id: int | None = None, page: int = Query(1, ge=1), size: int = Query(50, le=500),
                db: Session = Depends(get_db), _=Depends(require("audit.view"))):
-    stmt = _audit_query(actor, action, result, q, date_from, date_to)
+    stmt = _audit_query(actor, action, result, q, date_from, date_to, domain_id)
     total = db.scalar(select(func.count()).select_from(stmt.subquery()))
     items = db.scalars(stmt.order_by(AuditLog.id.desc()).offset((page - 1) * size).limit(size)).all()
     return {"total": total, "page": page, "size": size, "items": [_audit_out(a) for a in items]}
@@ -230,15 +233,15 @@ def list_audit(actor: str | None = None, action: str | None = None, result: str 
 @router.get("/audit/export")
 def export_audit(actor: str | None = None, action: str | None = None, result: str | None = None,
                  q: str | None = None, date_from: datetime | None = None, date_to: datetime | None = None,
-                 db: Session = Depends(get_db), _=Depends(require("audit.view"))):
+                 domain_id: int | None = None, db: Session = Depends(get_db), _=Depends(require("audit.view"))):
     from app.services.imports import _safe
 
-    stmt = _audit_query(actor, action, result, q, date_from, date_to).order_by(AuditLog.id.desc()).limit(50000)
+    stmt = _audit_query(actor, action, result, q, date_from, date_to, domain_id).order_by(AuditLog.id.desc()).limit(50000)
     buf = io.StringIO()
     w = csv.writer(buf, quoting=csv.QUOTE_ALL)
-    w.writerow(["Time (UTC)", "Actor", "IP", "Action", "Target type", "Target", "Result", "Message", "Details"])
+    w.writerow(["Time (UTC)", "Domain ID", "Actor", "IP", "Action", "Target type", "Target", "Result", "Message", "Details"])
     for a in db.scalars(stmt):
-        w.writerow([_safe(v) for v in [a.created_at, a.actor_username, a.actor_ip, a.action, a.target_type, a.target,
+        w.writerow([_safe(v) for v in [a.created_at, a.domain_id or "", a.actor_username, a.actor_ip, a.action, a.target_type, a.target,
                                        a.result, a.message or "", a.details]])
     return Response(buf.getvalue().encode("utf-8-sig"), media_type="text/csv",
                     headers={"Content-Disposition": 'attachment; filename="audit-log.csv"'})
@@ -249,7 +252,7 @@ def export_audit(actor: str | None = None, action: str | None = None, result: st
 def dashboard(domain_id: int | None = None, db: Session = Depends(get_db),
               user: AppUser = Depends(get_active_user)):
     s = domain_for(db, user, domain_id)
-    since = datetime.utcnow() - timedelta(days=30)
+    since = utcnow() - timedelta(days=30)
     perms = user_permissions(user)
     created = db.scalar(select(func.count()).select_from(AuditLog).where(
         AuditLog.action == "ad.user.create", AuditLog.result == "success", AuditLog.created_at >= since))

@@ -8,6 +8,7 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 
+from app.core.clock import utcnow
 from app.core.config import settings
 from app.core.deps import client_ip, require, user_ou_scopes
 from app.core.domains import accessible_domains, can_use_domain, domain_for
@@ -162,7 +163,7 @@ def create_request(body: RequestIn, request: Request, domain_id: int | None = No
     except workflow.WorkflowError as e:
         db.rollback()
         raise _wf(e)
-    audit(user, "request.create", "request", str(req.id), {"sam": sam}, ip=client_ip(request))
+    audit(user, "request.create", "request", str(req.id), {"sam": sam}, ip=client_ip(request), domain_id=req.domain_id)
     return _req_out(req)
 
 
@@ -176,7 +177,7 @@ async def upload_requests(request: Request, file: UploadFile = File(...), domain
     except imp.ImportFileError as e:
         raise HTTPException(400, str(e))
     s = domain_for(db, user, domain_id)
-    batch = f"{datetime.utcnow():%Y%m%d%H%M%S}-{user.id}"
+    batch = f"{utcnow():%Y%m%d%H%M%S}-{user.id}"
     results, seen = [], set()
     try:
         with directory_for(db, s) as d:
@@ -208,7 +209,8 @@ async def upload_requests(request: Request, file: UploadFile = File(...), domain
         db.rollback()
         raise _ad(e)
     created = sum(1 for r in results if r["ok"])
-    audit(user, "request.upload", "request", batch, {"rows": len(rows), "created": created}, ip=client_ip(request))
+    audit(user, "request.upload", "request", batch, {"rows": len(rows), "created": created}, ip=client_ip(request),
+          domain_id=s.id)
     return {"batch_ref": batch, "domain_id": s.id, "total": len(rows), "created": created, "failed": len(rows) - created,
             "rows": results}
 
@@ -303,7 +305,7 @@ def _step(db, request, user, action, fn, details=None):
         db.rollback()
         audit(user, f"request.{action}", "request", "", details or {}, "failure", e.message, ip=client_ip(request))
         raise _wf(e)
-    audit(user, f"request.{action}", "request", str(r.id), details or {}, ip=client_ip(request))
+    audit(user, f"request.{action}", "request", str(r.id), details or {}, ip=client_ip(request), domain_id=r.domain_id)
     return _req_out(r)
 
 
@@ -377,7 +379,8 @@ def initial_password(request_id: int, request: Request, db: Session = Depends(ge
     if r.status != workflow.PROVISIONED:
         raise HTTPException(409, "Request is not provisioned.")
     pw = secret_store.pop(f"prov:{request_id}")
-    audit(user, "request.password_view", "request", str(request_id), {"available": bool(pw)}, ip=client_ip(request))
+    audit(user, "request.password_view", "request", str(request_id), {"available": bool(pw)}, ip=client_ip(request),
+          domain_id=r.domain_id)
     if not pw:
         raise HTTPException(410, "The initial password was already retrieved or has expired. Use a password reset.")
     return {"password": pw}
@@ -387,6 +390,15 @@ def initial_password(request_id: int, request: Request, db: Session = Depends(ge
 # inetOrgPerson validation checklist
 # ---------------------------------------------------------------------------
 MANUAL_CHECKS = ["authentication", "password_set", "enable_disable", "group_membership", "must_change_at_logon"]
+
+
+@validation_router.get("/status")
+def validation_status(domain_id: int | None = None, db: Session = Depends(get_db),
+                      user: AppUser = Depends(require("ad.validation.manage"))):
+    """Whether production writes are released for the domain. Does not touch the directory."""
+    s = domain_for(db, user, domain_id, allow_inactive=True)
+    return {"validated": s.inetorg_validated, "by": s.inetorg_validated_by, "at": s.inetorg_validated_at,
+            "object_class": s.object_class, "domain": s.name}
 
 
 @validation_router.get("/inspect")
@@ -424,7 +436,7 @@ def confirm_validation(body: ValidationConfirm, request: Request, domain_id: int
     failed = [c["check"] for c in validate_inspection(info, s.object_class, expect_must_change=False) if not c["ok"]]
     if failed:
         raise HTTPException(409, f"Automated checks failed: {', '.join(failed)}")
-    s.inetorg_validated, s.inetorg_validated_by, s.inetorg_validated_at = True, user.username, datetime.utcnow()
+    s.inetorg_validated, s.inetorg_validated_by, s.inetorg_validated_at = True, user.username, utcnow()
     db.commit()
     audit(user, "validation.confirm", "ad_settings", body.sam,
           {"object_class": s.object_class, "domain": s.name}, ip=client_ip(request))

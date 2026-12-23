@@ -10,6 +10,7 @@ from datetime import datetime
 
 from sqlalchemy import func, or_, select
 
+from app.core.clock import utcnow
 from app.core.security import hash_password, verify_password
 from app.db import SessionLocal
 from app.models import MockAdUser
@@ -227,7 +228,7 @@ class MockDirectory:
                 "employee_id": u.employee_id,
                 "description": u.description,
             },
-            when_created=datetime.utcnow(),
+            when_created=utcnow(),
         )
         self.db.add(m)
         self.db.commit()
