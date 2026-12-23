@@ -1,0 +1,272 @@
+"""Settings, templates, audit log and dashboard."""
+
+import csv
+import io
+from datetime import datetime, timedelta
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi.responses import Response
+from pydantic import BaseModel, Field
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session
+
+from app.core.deps import client_ip, get_active_user, require, require_any, user_permissions
+from app.core.security import encrypt
+from app.db import get_db
+from app.models import AdSettings, AppUser, AuditLog, ImportJob, UserTemplate
+from app.services.ad import load_ad_settings, open_directory
+from app.services.ad.base import DirectoryError
+from app.services.audit import audit
+
+router = APIRouter(tags=["settings"])
+
+
+# ------------------------------------------------------------------ AD settings
+class AdSettingsIn(BaseModel):
+    mode: str = Field(pattern="^(mock|ldap)$")
+    hosts: str = ""
+    port: int = Field(636, ge=1, le=65535)
+    use_ssl: bool = True
+    verify_cert: bool = True
+    base_dn: str
+    bind_dn: str = ""
+    bind_password: str | None = None  # None/"" = keep current
+    upn_suffix: str = ""
+    mail_domain: str = ""
+    default_ou: str = ""
+    groups_ou: str = ""
+    login_prefix: str = Field("genex.", max_length=32)
+    username_max_len: int = Field(12, ge=1, le=20)
+    username_min_len: int = Field(8, ge=1, le=20)
+    enforce_min_len: bool = False
+    display_separator: str = Field("", max_length=8)
+    display_max_suffix: int = Field(9999, ge=1, le=99999)
+    login_max_suffix: int = Field(999, ge=1, le=99999)
+
+
+FIELDS = [f for f in AdSettingsIn.model_fields if f != "bind_password"]
+
+
+def _settings_out(s: AdSettings) -> dict:
+    return {**{f: getattr(s, f) for f in FIELDS}, "has_bind_password": bool(s.bind_password_enc),
+            "updated_at": s.updated_at}
+
+
+@router.get("/settings/ad")
+def get_ad_settings(db: Session = Depends(get_db), _=Depends(require("settings.manage"))):
+    return _settings_out(load_ad_settings(db))
+
+
+@router.put("/settings/ad")
+def put_ad_settings(body: AdSettingsIn, request: Request, db: Session = Depends(get_db),
+                    actor: AppUser = Depends(require("settings.manage"))):
+    if len(body.login_prefix) + body.username_max_len > 20:
+        raise HTTPException(400, "Login prefix + max username length must not exceed 20 (AD sAMAccountName limit).")
+    if body.mode == "ldap" and not body.use_ssl:
+        # Allowed for read-only testing, but AD refuses password changes over plain LDAP.
+        pass
+    s = load_ad_settings(db)
+    before = _settings_out(s)
+    for f in FIELDS:
+        setattr(s, f, getattr(body, f))
+    if body.bind_password:
+        s.bind_password_enc = encrypt(body.bind_password)
+    db.commit()
+    after = _settings_out(s)
+    changed = {k: {"from": before[k], "to": after[k]} for k in FIELDS if before[k] != after[k]}
+    if body.bind_password:
+        changed["bind_password"] = "changed"
+    audit(actor, "settings.ad.update", "settings", "ad", changed, ip=client_ip(request))
+    return after
+
+
+@router.post("/settings/ad/test")
+def test_ad(request: Request, db: Session = Depends(get_db), actor: AppUser = Depends(require("settings.manage"))):
+    s = load_ad_settings(db)
+    try:
+        d = open_directory(s)
+        try:
+            message = d.test()
+            ou_count = len(d.list_ous())
+        finally:
+            d.close()
+    except DirectoryError as e:
+        audit(actor, "settings.ad.test", "settings", "ad", result="failure", message=str(e), ip=client_ip(request))
+        return {"ok": False, "message": str(e)}
+    warning = None
+    if s.mode == "ldap" and not s.use_ssl:
+        warning = "Plain LDAP: searching works, but AD refuses to set passwords. Use LDAPS (port 636)."
+    return {"ok": True, "message": f"{message} {ou_count} OUs visible.", "warning": warning}
+
+
+# ------------------------------------------------------------------ templates
+class TemplateIn(BaseModel):
+    name: str = Field(min_length=1, max_length=128)
+    description: str = ""
+    ou_dn: str = ""
+    groups: list[str] = []
+    department: str = ""
+    company: str = ""
+    title: str = ""
+    office: str = ""
+    user_description: str = ""
+    must_change_password: bool = True
+
+
+def _tpl_out(t: UserTemplate) -> dict:
+    a = t.attributes or {}
+    return {
+        "id": t.id,
+        "name": t.name,
+        "description": t.description,
+        "ou_dn": t.ou_dn,
+        "groups": t.groups or [],
+        "department": a.get("department", ""),
+        "company": a.get("company", ""),
+        "title": a.get("title", ""),
+        "office": a.get("office", ""),
+        "user_description": a.get("description", ""),
+        "must_change_password": t.must_change_password,
+    }
+
+
+def _apply_tpl(t: UserTemplate, b: TemplateIn) -> None:
+    t.name = b.name.strip()
+    t.description = b.description
+    t.ou_dn = b.ou_dn.strip()
+    t.groups = [g.strip() for g in b.groups if g.strip()]
+    t.attributes = {"department": b.department, "company": b.company, "title": b.title, "office": b.office,
+                    "description": b.user_description}
+    t.must_change_password = b.must_change_password
+
+
+@router.get("/templates")
+def list_templates(db: Session = Depends(get_db),
+                   _=Depends(require_any("ad.user.create", "ad.import.create", "template.manage"))):
+    return [_tpl_out(t) for t in db.scalars(select(UserTemplate).order_by(UserTemplate.name))]
+
+
+@router.post("/templates")
+def create_template(body: TemplateIn, request: Request, db: Session = Depends(get_db),
+                    actor: AppUser = Depends(require("template.manage"))):
+    if db.scalar(select(UserTemplate).where(UserTemplate.name == body.name.strip())):
+        raise HTTPException(409, "A template with that name exists.")
+    t = UserTemplate()
+    _apply_tpl(t, body)
+    db.add(t)
+    db.commit()
+    audit(actor, "template.create", "template", t.name, _tpl_out(t), ip=client_ip(request))
+    return _tpl_out(t)
+
+
+@router.put("/templates/{tid}")
+def update_template(tid: int, body: TemplateIn, request: Request, db: Session = Depends(get_db),
+                    actor: AppUser = Depends(require("template.manage"))):
+    t = db.get(UserTemplate, tid)
+    if not t:
+        raise HTTPException(404, "Template not found.")
+    if db.scalar(select(UserTemplate).where(UserTemplate.name == body.name.strip(), UserTemplate.id != tid)):
+        raise HTTPException(409, "A template with that name exists.")
+    _apply_tpl(t, body)
+    db.commit()
+    audit(actor, "template.update", "template", t.name, _tpl_out(t), ip=client_ip(request))
+    return _tpl_out(t)
+
+
+@router.delete("/templates/{tid}")
+def delete_template(tid: int, request: Request, db: Session = Depends(get_db),
+                    actor: AppUser = Depends(require("template.manage"))):
+    t = db.get(UserTemplate, tid)
+    if not t:
+        raise HTTPException(404, "Template not found.")
+    name = t.name
+    db.delete(t)
+    db.commit()
+    audit(actor, "template.delete", "template", name, ip=client_ip(request))
+    return {"ok": True}
+
+
+# ------------------------------------------------------------------ audit
+def _audit_query(actor: str | None, action: str | None, result: str | None, q: str | None,
+                 date_from: datetime | None, date_to: datetime | None):
+    stmt = select(AuditLog)
+    if actor:
+        stmt = stmt.where(AuditLog.actor_username == actor)
+    if action:
+        stmt = stmt.where(AuditLog.action.like(f"{action}%"))
+    if result:
+        stmt = stmt.where(AuditLog.result == result)
+    if q:
+        stmt = stmt.where(AuditLog.target.like(f"%{q}%"))
+    if date_from:
+        stmt = stmt.where(AuditLog.created_at >= date_from)
+    if date_to:
+        stmt = stmt.where(AuditLog.created_at < date_to)
+    return stmt
+
+
+def _audit_out(a: AuditLog) -> dict:
+    return {"id": a.id, "created_at": a.created_at, "actor": a.actor_username, "ip": a.actor_ip, "action": a.action,
+            "target_type": a.target_type, "target": a.target, "details": a.details, "result": a.result,
+            "message": a.message}
+
+
+@router.get("/audit")
+def list_audit(actor: str | None = None, action: str | None = None, result: str | None = None, q: str | None = None,
+               date_from: datetime | None = None, date_to: datetime | None = None,
+               page: int = Query(1, ge=1), size: int = Query(50, le=500),
+               db: Session = Depends(get_db), _=Depends(require("audit.view"))):
+    stmt = _audit_query(actor, action, result, q, date_from, date_to)
+    total = db.scalar(select(func.count()).select_from(stmt.subquery()))
+    items = db.scalars(stmt.order_by(AuditLog.id.desc()).offset((page - 1) * size).limit(size)).all()
+    return {"total": total, "page": page, "size": size, "items": [_audit_out(a) for a in items]}
+
+
+@router.get("/audit/export")
+def export_audit(actor: str | None = None, action: str | None = None, result: str | None = None,
+                 q: str | None = None, date_from: datetime | None = None, date_to: datetime | None = None,
+                 db: Session = Depends(get_db), _=Depends(require("audit.view"))):
+    from app.services.imports import _safe
+
+    stmt = _audit_query(actor, action, result, q, date_from, date_to).order_by(AuditLog.id.desc()).limit(50000)
+    buf = io.StringIO()
+    w = csv.writer(buf, quoting=csv.QUOTE_ALL)
+    w.writerow(["Time (UTC)", "Actor", "IP", "Action", "Target type", "Target", "Result", "Message", "Details"])
+    for a in db.scalars(stmt):
+        w.writerow([_safe(v) for v in [a.created_at, a.actor_username, a.actor_ip, a.action, a.target_type, a.target,
+                                       a.result, a.message or "", a.details]])
+    return Response(buf.getvalue().encode("utf-8-sig"), media_type="text/csv",
+                    headers={"Content-Disposition": 'attachment; filename="audit-log.csv"'})
+
+
+# ------------------------------------------------------------------ dashboard
+@router.get("/dashboard")
+def dashboard(db: Session = Depends(get_db), user: AppUser = Depends(get_active_user)):
+    since = datetime.utcnow() - timedelta(days=30)
+    perms = user_permissions(user)
+    created = db.scalar(select(func.count()).select_from(AuditLog).where(
+        AuditLog.action == "ad.user.create", AuditLog.result == "success", AuditLog.created_at >= since))
+    failed = db.scalar(select(func.count()).select_from(AuditLog).where(
+        AuditLog.result == "failure", AuditLog.action.like("ad.%"), AuditLog.created_at >= since))
+    jobs_q = select(ImportJob).order_by(ImportJob.id.desc()).limit(8)
+    if "ad.import.view_all" not in perms:
+        jobs_q = jobs_q.where(ImportJob.uploaded_by == user.id)
+    imports_30d = db.scalar(select(func.count()).select_from(ImportJob).where(ImportJob.created_at >= since))
+    s = load_ad_settings(db)
+    out = {
+        "ad_mode": s.mode,
+        "users_created_30d": created,
+        "ad_failures_30d": failed,
+        "imports_30d": imports_30d,
+        "app_users": db.scalar(select(func.count()).select_from(AppUser)) if "rbac.user.manage" in perms else None,
+        "recent_jobs": [
+            {"id": j.id, "file_name": j.file_name, "mode": j.mode, "status": j.status, "total": j.total,
+             "created_count": j.created_count, "created_at": j.created_at, "uploaded_by": j.uploaded_by_name}
+            for j in db.scalars(jobs_q)
+        ],
+        "recent_activity": None,
+    }
+    if "audit.view" in perms:
+        out["recent_activity"] = [_audit_out(a) for a in
+                                  db.scalars(select(AuditLog).order_by(AuditLog.id.desc()).limit(10))]
+    return out

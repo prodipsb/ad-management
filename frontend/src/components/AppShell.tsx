@@ -1,0 +1,116 @@
+"use client";
+
+import { useQueryClient } from "@tanstack/react-query";
+import {
+  ClipboardList,
+  FileSpreadsheet,
+  KeyRound,
+  LayoutDashboard,
+  LayoutTemplate,
+  LogOut,
+  Search,
+  Settings,
+  ShieldCheck,
+  SpellCheck,
+  UserPlus,
+  Users,
+} from "lucide-react";
+import Link from "next/link";
+import { usePathname, useRouter } from "next/navigation";
+import type { ReactNode } from "react";
+import { api } from "@/lib/api";
+import { useCan, useMe } from "@/lib/auth";
+import { Spinner, cx } from "./ui";
+
+type NavItem = { href: string; label: string; icon: typeof Users; perms?: string[] };
+
+const NAV: { section: string; items: NavItem[] }[] = [
+  { section: "", items: [{ href: "/dashboard", label: "Dashboard", icon: LayoutDashboard }] },
+  {
+    section: "Active Directory",
+    items: [
+      { href: "/ad-users", label: "Find users", icon: Search, perms: ["ad.user.view"] },
+      { href: "/ad-users/new", label: "Create user", icon: UserPlus, perms: ["ad.user.create"] },
+      { href: "/name-check", label: "Name check", icon: SpellCheck, perms: ["ad.user.namecheck"] },
+      { href: "/imports", label: "Bulk import", icon: FileSpreadsheet, perms: ["ad.import.check", "ad.import.create", "ad.import.view_all"] },
+    ],
+  },
+  {
+    section: "Administration",
+    items: [
+      { href: "/admin/users", label: "App users", icon: Users, perms: ["rbac.user.manage"] },
+      { href: "/admin/roles", label: "Roles & permissions", icon: ShieldCheck, perms: ["rbac.role.manage"] },
+      { href: "/admin/templates", label: "User templates", icon: LayoutTemplate, perms: ["template.manage"] },
+      { href: "/admin/settings", label: "AD settings", icon: Settings, perms: ["settings.manage"] },
+      { href: "/audit", label: "Audit log", icon: ClipboardList, perms: ["audit.view"] },
+    ],
+  },
+];
+
+export default function AppShell({ children }: { children: ReactNode }) {
+  const { data: me, isLoading } = useMe();
+  const can = useCan();
+  const path = usePathname();
+  const router = useRouter();
+  const qc = useQueryClient();
+
+  async function logout() {
+    await api("/auth/logout", { method: "POST" }).catch(() => undefined);
+    qc.clear();
+    router.replace("/login");
+  }
+
+  if (isLoading || !me) return <div className="p-10"><Spinner /></div>;
+
+  const forced = me.must_change_password;
+
+  return (
+    <div className="flex min-h-screen">
+      <aside className="sticky top-0 flex h-screen w-60 shrink-0 flex-col bg-brand-900 text-brand-50">
+        <div className="px-5 py-5">
+          <div className="text-sm font-semibold tracking-wide">AD User Manager</div>
+          <div className="text-xs text-brand-200">genexservices.com</div>
+        </div>
+        <nav className="flex-1 space-y-5 overflow-y-auto px-3">
+          {!forced &&
+            NAV.map((group) => {
+              const items = group.items.filter((i) => !i.perms || can(...i.perms));
+              if (!items.length) return null;
+              return (
+                <div key={group.section}>
+                  {group.section && <div className="px-2 pb-1 text-[11px] font-medium uppercase tracking-wider text-brand-300">{group.section}</div>}
+                  {items.map((i) => {
+                    const active = path === i.href || (i.href !== "/ad-users" && path.startsWith(i.href + "/"));
+                    return (
+                      <Link
+                        key={i.href}
+                        href={i.href}
+                        className={cx(
+                          "flex items-center gap-2.5 rounded-md px-2 py-1.5 text-sm",
+                          active ? "bg-white/15 text-white" : "text-brand-100 hover:bg-white/10",
+                        )}
+                      >
+                        <i.icon className="h-4 w-4 opacity-80" />
+                        {i.label}
+                      </Link>
+                    );
+                  })}
+                </div>
+              );
+            })}
+        </nav>
+        <div className="border-t border-white/10 p-3">
+          <Link href="/account" className="flex items-center gap-2 rounded-md px-2 py-1.5 text-sm text-brand-100 hover:bg-white/10">
+            <KeyRound className="h-4 w-4" />
+            <span className="truncate">{me.full_name || me.username}</span>
+          </Link>
+          <div className="px-2 pb-1 text-[11px] text-brand-300">{me.roles.join(", ") || "No role"}</div>
+          <button onClick={logout} className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-sm text-brand-100 hover:bg-white/10">
+            <LogOut className="h-4 w-4" /> Sign out
+          </button>
+        </div>
+      </aside>
+      <main className="min-w-0 flex-1 px-8 py-7">{children}</main>
+    </div>
+  );
+}

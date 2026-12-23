@@ -1,0 +1,57 @@
+# Lab Active Directory for development. Use together with the main file:
+#   docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d --build
+# Never use this file in production.
+
+x-lab-ad: &lab-ad
+  AD_MODE: ldap
+  AD_HOSTS: dc.genexlab.local
+  AD_PORT: "636"
+  AD_BASE_DN: DC=genexlab,DC=local
+  AD_BIND_DN: 'GENEXLAB\svc-admgr'
+  AD_BIND_PASSWORD: ${LAB_SVC_PASSWORD}
+  AD_UPN_SUFFIX: genexlab.local
+  AD_DEFAULT_OU: OU=Users,OU=Genex,DC=genexlab,DC=local
+  AD_GROUPS_OU: OU=Groups,OU=Genex,DC=genexlab,DC=local
+
+services:
+  samba-ad:
+    build: ./dev/samba-ad
+    hostname: dc
+    domainname: genexlab.local
+    privileged: true   # Samba stores NT ACLs in security xattrs; lab only
+    restart: unless-stopped
+    environment:
+      LAB_ADMIN_PASSWORD: ${LAB_ADMIN_PASSWORD}
+      LAB_SVC_PASSWORD: ${LAB_SVC_PASSWORD}
+      LAB_USER_PASSWORD: ${LAB_USER_PASSWORD}
+    volumes:
+      - samba_data:/var/lib/samba
+      - samba_ca:/export
+    ports:
+      - "127.0.0.1:1636:636"   # LDAPS for desktop tools (ldapsearch, Apache Directory Studio)
+    networks:
+      default:
+        aliases: [dc.genexlab.local]
+    healthcheck:
+      test: ["CMD-SHELL", "LDAPTLS_CACERT=/export/ad-ca.pem ldapsearch -x -H ldaps://dc.genexlab.local -b '' -s base namingContexts >/dev/null"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 60s
+
+  backend:
+    environment: *lab-ad
+    volumes:
+      - samba_ca:/etc/ssl/ad:ro
+    depends_on:
+      samba-ad:
+        condition: service_healthy
+
+  worker:
+    environment: *lab-ad
+    volumes:
+      - samba_ca:/etc/ssl/ad:ro
+
+volumes:
+  samba_data:
+  samba_ca:
