@@ -23,6 +23,13 @@ x-backend-env: &backend-env
   AD_DEFAULT_OU: ${AD_DEFAULT_OU:-}
   AD_GROUPS_OU: ${AD_GROUPS_OU:-}
   AD_CA_CERT_FILE: /etc/ssl/ad/ad-ca.pem
+  SOD_ENFORCE: ${SOD_ENFORCE:-true}
+  SMTP_HOST: ${SMTP_HOST:-}
+  SMTP_PORT: ${SMTP_PORT:-587}
+  SMTP_TLS_MODE: ${SMTP_TLS_MODE:-starttls}
+  SMTP_USER: ${SMTP_USER:-}
+  SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+  SMTP_FROM: ${SMTP_FROM:-}
 
 services:
   nginx:

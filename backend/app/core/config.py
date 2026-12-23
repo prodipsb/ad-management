@@ -34,6 +34,19 @@ class Settings(BaseSettings):
     max_upload_mb: int = 5
     max_upload_rows: int = 5000
 
+    # Separation of duties: confirmer != approver, approver != provisioner, creator != approver
+    sod_enforce: bool = True
+
+    # Exchange / SMTP (password-reset delivery). Leave smtp_host empty to disable e-mail.
+    smtp_host: str = ""
+    smtp_port: int = 587
+    smtp_tls_mode: str = "starttls"  # starttls | ssl | none
+    smtp_user: str = ""
+    smtp_password: str = ""
+    smtp_from: str = ""
+    reset_rate_per_hour: int = 10  # per requester
+    reset_rate_per_target_hour: int = 3
+
     # Seed values for the AD settings row (edited in the UI afterwards)
     ad_mode: str = "mock"
     ad_hosts: str = ""

@@ -2,7 +2,9 @@
 
 import { useQueryClient } from "@tanstack/react-query";
 import {
+  ClipboardCheck,
   ClipboardList,
+  UserCog,
   FileSpreadsheet,
   KeyRound,
   LayoutDashboard,
@@ -36,12 +38,21 @@ const NAV: { section: string; items: NavItem[] }[] = [
     ],
   },
   {
+    section: "Provisioning",
+    items: [
+      { href: "/requests", label: "Requests", icon: ClipboardCheck, perms: ["request.view"] },
+      { href: "/supervisors", label: "Supervisors", icon: UserCog, perms: ["supervisor.view", "supervisor.manage"] },
+      { href: "/password-reset", label: "Password reset", icon: KeyRound, perms: ["password.reset.assigned", "password.reset.monitoring"] },
+    ],
+  },
+  {
     section: "Administration",
     items: [
       { href: "/admin/users", label: "App users", icon: Users, perms: ["rbac.user.manage"] },
       { href: "/admin/roles", label: "Roles & permissions", icon: ShieldCheck, perms: ["rbac.role.manage"] },
       { href: "/admin/templates", label: "User templates", icon: LayoutTemplate, perms: ["template.manage"] },
       { href: "/admin/settings", label: "AD settings", icon: Settings, perms: ["settings.manage"] },
+      { href: "/admin/validation", label: "inetOrgPerson validation", icon: ShieldCheck, perms: ["ad.validation.manage"] },
       { href: "/audit", label: "Audit log", icon: ClipboardList, perms: ["audit.view"] },
     ],
   },

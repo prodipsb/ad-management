@@ -11,6 +11,8 @@ from sqlalchemy import (
     String,
     Table,
     Text,
+    UniqueConstraint,
+    event,
     func,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -125,6 +127,12 @@ class AdSettings(Base):
     username_min_len: Mapped[int] = mapped_column(Integer, default=8)
     enforce_min_len: Mapped[bool] = mapped_column(Boolean, default=False)
     display_separator: Mapped[str] = mapped_column(String(8), default="")
+    # Account creation. The existing environment uses New-ADObject -Type inetOrgPerson; production
+    # writes stay blocked until an operator has confirmed the validation checklist.
+    object_class: Mapped[str] = mapped_column(String(32), default="inetOrgPerson", server_default="inetOrgPerson")
+    inetorg_validated: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
+    inetorg_validated_by: Mapped[str] = mapped_column(String(64), default="", server_default="")
+    inetorg_validated_at: Mapped[datetime | None] = mapped_column(DateTime)
     display_max_suffix: Mapped[int] = mapped_column(Integer, default=9999)
     login_max_suffix: Mapped[int] = mapped_column(Integer, default=999)
     updated_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now(), onupdate=func.now())
@@ -224,3 +232,122 @@ class MockAdUser(Base):
     attributes: Mapped[dict] = mapped_column(JSON, default=dict)
     when_created: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
     last_logon: Mapped[datetime | None] = mapped_column(DateTime)
+
+
+# ---------------------------------------------------------------------------
+# Provisioning workflow: request -> immutable suggestion versions -> decisions bound to a version
+# ---------------------------------------------------------------------------
+class ProvisionRequest(Base):
+    __tablename__ = "provision_requests"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    batch_ref: Mapped[str] = mapped_column(String(64), default="", index=True)
+    first_name: Mapped[str] = mapped_column(String(128))
+    last_name: Mapped[str] = mapped_column(String(128))
+    team: Mapped[str] = mapped_column(String(128), default="")
+    department: Mapped[str] = mapped_column(String(128), default="")
+    employee_type: Mapped[str] = mapped_column(String(64), default="")
+    supervisor_username: Mapped[str] = mapped_column(String(64), default="")
+    groups: Mapped[list] = mapped_column(JSON, default=list)
+    # pending_soc | pending_confirmation | pending_approval | approved | rejected
+    # | provisioning | provisioned | failed
+    status: Mapped[str] = mapped_column(String(24), default="pending_soc", index=True)
+    current_version: Mapped[int] = mapped_column(Integer, default=0)
+    approved_version: Mapped[int | None] = mapped_column(Integer)
+    created_by: Mapped[int | None] = mapped_column(Integer)
+    created_by_name: Mapped[str] = mapped_column(String(64), default="")
+    ad_guid: Mapped[str | None] = mapped_column(String(36))
+    ad_sid: Mapped[str | None] = mapped_column(String(128))
+    ad_dn: Mapped[str | None] = mapped_column(String(512))
+    provisioned_version: Mapped[int | None] = mapped_column(Integer)
+    provisioned_by: Mapped[str] = mapped_column(String(64), default="")
+    provisioned_at: Mapped[datetime | None] = mapped_column(DateTime)
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    last_error: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now(), onupdate=func.now())
+
+    versions: Mapped[list["SuggestionVersion"]] = relationship(
+        order_by="SuggestionVersion.version_no", lazy="selectin", back_populates="request"
+    )
+
+
+class SuggestionVersion(Base):
+    """One naming suggestion. Never updated or deleted: every edit is a new row."""
+
+    __tablename__ = "suggestion_versions"
+    __table_args__ = (UniqueConstraint("request_id", "version_no", name="uq_suggestion_version"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    request_id: Mapped[int] = mapped_column(ForeignKey("provision_requests.id", ondelete="RESTRICT"), index=True)
+    version_no: Mapped[int] = mapped_column(Integer)
+    display_name: Mapped[str] = mapped_column(String(256))
+    sam: Mapped[str] = mapped_column(String(20), index=True)
+    upn: Mapped[str] = mapped_column(String(256))
+    ou_dn: Mapped[str] = mapped_column(String(512))
+    comment: Mapped[str] = mapped_column(Text, default="")
+    created_by: Mapped[int | None] = mapped_column(Integer)
+    created_by_name: Mapped[str] = mapped_column(String(64), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
+
+    request: Mapped[ProvisionRequest] = relationship(back_populates="versions")
+
+
+@event.listens_for(SuggestionVersion, "before_update")
+@event.listens_for(SuggestionVersion, "before_delete")
+def _suggestion_is_immutable(mapper, connection, target):
+    raise ValueError("Suggestion versions are immutable; create a new version instead.")
+
+
+class RequestDecision(Base):
+    """Workflow actions on a request. Approvals/confirmations point at an exact version and can be superseded."""
+
+    __tablename__ = "request_decisions"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    request_id: Mapped[int] = mapped_column(ForeignKey("provision_requests.id", ondelete="RESTRICT"), index=True)
+    version_no: Mapped[int] = mapped_column(Integer)
+    # submit | confirm | return | approve | reject | edit | provision
+    action: Mapped[str] = mapped_column(String(16))
+    actor_id: Mapped[int | None] = mapped_column(Integer)
+    actor_name: Mapped[str] = mapped_column(String(64), default="")
+    reason: Mapped[str] = mapped_column(Text, default="")
+    superseded_at: Mapped[datetime | None] = mapped_column(DateTime)
+    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
+
+
+# ---------------------------------------------------------------------------
+# Supervisors and password resets
+# ---------------------------------------------------------------------------
+class SupervisorAssignment(Base):
+    """Employee -> supervisor mapping with history. The open row (effective_to IS NULL) is the current one."""
+
+    __tablename__ = "supervisor_assignments"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    employee_sam: Mapped[str] = mapped_column(String(20), index=True)
+    employee_name: Mapped[str] = mapped_column(String(256), default="")
+    employee_guid: Mapped[str | None] = mapped_column(String(36))
+    supervisor_id: Mapped[int] = mapped_column(ForeignKey("app_users.id", ondelete="RESTRICT"), index=True)
+    effective_from: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
+    effective_to: Mapped[datetime | None] = mapped_column(DateTime, index=True)
+    changed_by: Mapped[str] = mapped_column(String(64), default="")
+    note: Mapped[str] = mapped_column(String(255), default="")
+
+
+class PasswordResetLog(Base):
+    """Who reset whom and what happened. Deliberately has no password column."""
+
+    __tablename__ = "password_resets"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    requester_id: Mapped[int | None] = mapped_column(Integer, index=True)
+    requester_name: Mapped[str] = mapped_column(String(64), default="")
+    scope: Mapped[str] = mapped_column(String(16), default="supervisor")  # supervisor | monitoring
+    target_sam: Mapped[str] = mapped_column(String(20), index=True)
+    target_guid: Mapped[str | None] = mapped_column(String(36))
+    delivered_to: Mapped[str] = mapped_column(String(255), default="")
+    reset_result: Mapped[str] = mapped_column(String(16), default="pending")  # success | failed
+    delivery_result: Mapped[str] = mapped_column(String(16), default="pending")  # sent | failed | skipped
+    error: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now(), index=True)

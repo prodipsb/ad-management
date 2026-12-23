@@ -136,3 +136,29 @@ frontend/src/app/ Next.js pages
 
 Approval workflow, email notifications, offboarding and scheduled disable, reports (inactive/expiring users),
 AD cache sync, bulk update/disable, multi-domain, HR API keys, sign-in via AD group mapping.
+
+
+## Provisioning workflow (brief sections 5-9)
+
+| Step | Role (permission) | Rule enforced on the server |
+|---|---|---|
+| Upload CSV/XLSX or create request | Production Team (`request.create`) | name suggestions come from the naming rules; checks AD and open requests |
+| Review / edit suggestion | SOC (`request.soc_edit`) | every edit is a new immutable version; edit after approval voids it |
+| Confirm final version | Production Team (`request.confirm`) | names an exact version |
+| Approve / reject | Production Approver (`request.approve`) | exact version; rejection needs a reason; approver != confirmer != requester |
+| Provision | IT Admin (`request.provision`) | re-checks AD + approval, atomic claim, idempotent, verifies the result, stores GUID/SID/DN |
+
+Accounts are created as `inetOrgPerson` and **production creation is blocked until the validation checklist is confirmed**
+(Admin > inetOrgPerson validation, [docs/ad-validation](docs/ad-validation/inetOrgPerson-validation.md)).
+
+Supervisor mapping (`/supervisors`) keeps assignment history. Password reset (`/password-reset`) is limited to assigned
+employees (Supervisor) or the role's OU scope (Monitoring Team); the temporary password goes only to the requester's
+e-mail via SMTP (`SMTP_*` in `.env`) and is never stored, logged or returned.
+
+Tests: `docker compose exec backend python -m pytest -q`.
+
+### Known gaps against the brief
+Single domain only (multi-domain model not built yet); AD writes use LDAPS from the backend, not a Windows PowerShell worker;
+no scheduled sync/monitoring/reports yet; no MFA enforcement for privileged roles. The previous `ad.import.create` bulk
+creation path still exists for roles that hold it and bypasses the approval workflow: remove that permission from roles
+other than Admin once the workflow is adopted. Existing databases keep their old `Supervisor` role permissions.

@@ -26,7 +26,7 @@ from ldap3.core.exceptions import (
 from ldap3.utils.conv import escape_bytes, escape_filter_chars
 from ldap3.utils.dn import escape_rdn
 
-from app.services.ad.base import AdUser, DirectoryError, NewUser, dn_in_scope
+from app.services.ad.base import OBJECT_CLASS_CHAIN, AdUser, DirectoryError, NewUser, dn_in_scope
 
 USER_ATTRS = [
     "objectGUID",
@@ -56,6 +56,19 @@ UAC_NORMAL = 512
 UAC_NORMAL_DISABLED = 514
 
 ALLOWED_EXISTS_ATTRS = {"userPrincipalName", "mail", "sAMAccountName", "displayName", "employeeID"}
+
+
+def _bad_class(name: str):
+    raise DirectoryError(f"Unsupported object class '{name}'.")
+
+
+def _sid(raw: bytes) -> str:
+    if len(raw) < 8:
+        return ""
+    count = raw[1]
+    auth = int.from_bytes(raw[2:8], "big")
+    subs = [int.from_bytes(raw[8 + 4 * i : 12 + 4 * i], "little") for i in range(count)]
+    return "S-%d-%d%s" % (raw[0], auth, "".join(f"-{x}" for x in subs))
 
 
 def _esc(value: str) -> str:
@@ -230,6 +243,30 @@ class LdapDirectory:
         res = self._search(self.base_dn, flt, USER_ATTRS, size_limit=1)
         return self._to_user(res[0]) if res else None
 
+    def inspect_user(self, sam: str) -> dict | None:
+        """Raw facts about an account, used to verify creation and to validate existing accounts."""
+        attrs = ["objectClass", "objectCategory", "sAMAccountType", "userAccountControl", "pwdLastSet",
+                 "objectSid", "objectGUID", "userPrincipalName", "memberOf", "distinguishedName"]
+        res = self._search(self.base_dn, f"(&(objectClass=user)(sAMAccountName={_esc(sam)}))", attrs, size_limit=1)
+        if not res:
+            return None
+        raw = _raw_map(res[0])
+        guid_raw = (raw.get("objectguid") or [b""])[0]
+        sid_raw = (raw.get("objectsid") or [b""])[0]
+        uac = _int(raw, "userAccountControl")
+        return {
+            "dn": res[0]["dn"],
+            "guid": str(uuid.UUID(bytes_le=guid_raw)) if len(guid_raw) == 16 else "",
+            "sid": _sid(sid_raw),
+            "object_classes": [v.decode("utf-8", "replace") for v in raw.get("objectclass", [])],
+            "object_category": _str(raw, "objectCategory"),
+            "sam_account_type": _int(raw, "sAMAccountType"),
+            "enabled": not (uac & UAC_DISABLED),
+            "pwd_last_set": _int(raw, "pwdLastSet"),
+            "upn": _str(raw, "userPrincipalName"),
+            "groups": [v.decode("utf-8", "replace") for v in raw.get("memberof", [])],
+        }
+
     def list_ous(self) -> list[dict]:
         res = self._search(self.base_dn, "(objectClass=organizationalUnit)", ["ou"])
         ous = [{"name": _str(_raw_map(e), "ou"), "dn": e["dn"]} for e in res]
@@ -273,7 +310,7 @@ class LdapDirectory:
     def create_user(self, u: NewUser) -> str:
         dn = f"CN={escape_rdn(u.cn)},{u.ou_dn}"
         attrs = {
-            "objectClass": ["top", "person", "organizationalPerson", "user"],
+            "objectClass": OBJECT_CLASS_CHAIN.get(u.object_class) or _bad_class(u.object_class),
             "cn": u.cn,
             "sAMAccountName": u.sam,
             "userPrincipalName": u.upn,

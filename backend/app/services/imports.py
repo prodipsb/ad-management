@@ -58,7 +58,12 @@ ALIASES = {
     "Groups": ["groups", "group", "memberof"],
     "Template": ["template"],
     "Password": ["password"],
+    "Team": ["team"],
+    "EmployeeType": ["employeetype", "type", "emptype"],
+    "Supervisor": ["supervisor", "supervisorusername", "manager"],
 }
+WORKFLOW_REQUIRED = ["FirstName", "LastName"]
+WORKFLOW_COLUMNS = ["Team", "Department", "EmployeeType", "Supervisor", "OU", "Groups", "DisplayName"]
 _ALIAS_LOOKUP = {alias: canon for canon, aliases in ALIASES.items() for alias in aliases}
 PASSWORD_KEY = "_password_enc"
 PASSWORDS_TTL = 24 * 3600
@@ -72,7 +77,8 @@ def _norm(header: str) -> str:
     return re.sub(r"[^a-z0-9]", "", str(header).lower())
 
 
-def parse_upload(content: bytes, filename: str) -> list[dict]:
+def parse_upload(content: bytes, filename: str, required: list[str] | None = None,
+                 columns: list[str] | None = None) -> list[dict]:
     if len(content) > settings.max_upload_mb * 1024 * 1024:
         raise ImportFileError(f"File is larger than {settings.max_upload_mb} MB.")
     if not content:
@@ -106,11 +112,12 @@ def parse_upload(content: bytes, filename: str) -> list[dict]:
         if canon and canon not in rename.values():
             rename[col] = canon
     df = df.rename(columns=rename)
-    missing = [c for c in REQUIRED if c not in df.columns]
+    required = required or REQUIRED
+    missing = [c for c in required if c not in df.columns]
     if missing:
         raise ImportFileError(f"Missing required column(s): {', '.join(missing)}. Download the template.")
 
-    keep = [c for c in [*REQUIRED, *CREATE_COLUMNS] if c in df.columns]
+    keep = [c for c in ([*required, *columns] if columns else [*REQUIRED, *CREATE_COLUMNS]) if c in df.columns]
     rows = []
     for rec in df[keep].to_dict(orient="records"):
         rec = {k: str(v).strip() for k, v in rec.items()}

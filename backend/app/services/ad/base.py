@@ -62,6 +62,8 @@ class NewUser:
     employee_id: str = ""
     description: str = ""
     group_dns: list[str] = field(default_factory=list)
+    # The existing environment creates accounts as inetOrgPerson (New-ADObject -Type inetOrgPerson).
+    object_class: str = "inetOrgPerson"
 
 
 def parent_dn(dn: str) -> str:
@@ -96,6 +98,7 @@ class Directory(Protocol):
     def search_users(self, q: str, limit: int = 50) -> list[AdUser]: ...
     def get_user(self, guid: str) -> AdUser | None: ...
     def find_by_sam(self, sam: str) -> AdUser | None: ...
+    def inspect_user(self, sam: str) -> dict | None: ...
     def list_ous(self) -> list[dict]: ...
     def list_groups(self, q: str = "", limit: int = 50) -> list[dict]: ...
     def resolve_group(self, name_or_dn: str) -> str | None: ...
@@ -108,3 +111,36 @@ class Directory(Protocol):
     def reset_password(self, guid: str, password: str, must_change: bool) -> None: ...
     def authenticate(self, sam: str, password: str) -> bool: ...
     def close(self) -> None: ...
+
+
+# objectClass chains. AD derives inetOrgPerson from user, so it is a security principal as well.
+OBJECT_CLASS_CHAIN = {
+    "inetOrgPerson": ["top", "person", "organizationalPerson", "user", "inetOrgPerson"],
+    "user": ["top", "person", "organizationalPerson", "user"],
+}
+SAM_ACCOUNT_TYPE_USER = 805306368  # SAM_NORMAL_USER_ACCOUNT
+
+
+def validate_inspection(info: dict | None, expect_class: str = "inetOrgPerson", expect_must_change: bool = True) -> list[dict]:
+    """Checks one directory object against what a working enabled user principal looks like.
+
+    Returns a list of {"check", "ok", "detail"}. Pure function so the same logic serves the
+    post-creation verification and the manual validation checklist for existing accounts.
+    """
+    if not info:
+        return [{"check": "object found", "ok": False, "detail": "No such account."}]
+    classes = {c.lower() for c in info.get("object_classes", [])}
+    cat = (info.get("object_category") or "").lower()
+    checks = [
+        ("object found", True, info.get("dn", "")),
+        (f"objectClass contains {expect_class}", expect_class.lower() in classes, ", ".join(info.get("object_classes", []))),
+        ("objectClass contains user (security principal)", "user" in classes, ""),
+        ("objectCategory is Person", cat.startswith("cn=person,"), info.get("object_category", "")),
+        ("sAMAccountType is a normal user account", info.get("sam_account_type") == SAM_ACCOUNT_TYPE_USER,
+         str(info.get("sam_account_type"))),
+        ("objectSid present", bool(info.get("sid")), info.get("sid", "")),
+        ("account enabled", bool(info.get("enabled")), ""),
+    ]
+    if expect_must_change:
+        checks.append(("pwdLastSet = 0 (change at next logon)", info.get("pwd_last_set") == 0, str(info.get("pwd_last_set"))))
+    return [{"check": c, "ok": bool(ok), "detail": d} for c, ok, d in checks]

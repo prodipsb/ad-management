@@ -3,7 +3,7 @@
 * OUs:    Genex / Users / {Dhaka, Chattogram} / Dhaka / {Finance, IT}, Disabled Users, Groups, Service Accounts
 * Groups: All Staff, Finance Team, IT Team, VPN Users, Dhaka Office, Chattogram Office
 * svc-admgr: NOT a Domain Admin. It gets the same delegated rights as the production checklist:
-    - OU=Users:  create/delete user objects + full control on user objects (incl. reset password)
+    - OU=Users:  create/delete user AND inetOrgPerson objects + full control on user objects (incl. reset password)
     - OU=Groups: write the member attribute of group objects
 * Test users reproducing AD-Login-Result.csv, plus a locked and a disabled user.
 """
@@ -20,6 +20,7 @@ from samba.samdb import SamDB
 from samba.sd_utils import SDUtils
 
 USER_CLASS = "bf967aba-0de6-11d0-a285-00aa003049e2"
+INETORG_CLASS = "4828cc14-1437-45bc-9b07-ad6f015e5f28"  # accounts are created as inetOrgPerson
 GROUP_CLASS = "bf967a9c-0de6-11d0-a285-00aa003049e2"
 MEMBER_ATTR = "bf9679c0-0de6-11d0-a285-00aa003049e2"
 
@@ -64,6 +65,9 @@ sd = SDUtils(db)
 users_ou = dn("OU=Users,OU=Genex")
 sd.dacl_add_ace(users_ou, f"(OA;CI;CCDC;{USER_CLASS};;{svc_sid})")
 sd.dacl_add_ace(users_ou, f"(OA;CIIO;GA;;{USER_CLASS};{svc_sid})")
+# New accounts are created as inetOrgPerson (New-ADObject -Type inetOrgPerson), so the delegation must cover that class too.
+sd.dacl_add_ace(users_ou, f"(OA;CI;CCDC;{INETORG_CLASS};;{svc_sid})")
+sd.dacl_add_ace(users_ou, f"(OA;CIIO;GA;;{INETORG_CLASS};{svc_sid})")
 sd.dacl_add_ace(dn("OU=Groups,OU=Genex"), f"(OA;CIIO;RPWP;{MEMBER_ATTR};{GROUP_CLASS};{svc_sid})")
 
 # --- groups --------------------------------------------------------------------

@@ -184,6 +184,7 @@ class MockDirectory:
             password_hash=hash_password(u.password),
             groups=list(u.group_dns),
             attributes={
+                "object_class": u.object_class,
                 "department": u.department,
                 "title": u.title,
                 "office": u.office,
@@ -198,6 +199,21 @@ class MockDirectory:
         self.db.add(m)
         self.db.commit()
         return dn
+
+    def inspect_user(self, sam: str) -> dict | None:
+        m = self.db.scalar(select(MockAdUser).where(func.lower(MockAdUser.sam) == sam.lower()))
+        if not m:
+            return None
+        oc = (m.attributes or {}).get("object_class", "user")
+        chain = ["top", "person", "organizationalPerson", "user"] + (["inetOrgPerson"] if oc == "inetOrgPerson" else [])
+        base = ",".join(p for p in self.base_dn.split(",") if p.upper().startswith("DC="))
+        return {
+            "dn": m.dn, "guid": m.object_guid, "sid": f"S-1-5-21-1-2-3-{1000 + m.id}",
+            "object_classes": chain, "object_category": f"CN=Person,CN=Schema,CN=Configuration,{base}",
+            "sam_account_type": 805306368, "enabled": m.enabled,
+            "pwd_last_set": 0 if m.must_change_password else 133000000000000000,
+            "upn": m.upn, "groups": list(m.groups or []),
+        }
 
     def set_enabled(self, guid: str, enabled: bool) -> None:
         m = self._get(guid)

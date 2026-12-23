@@ -8,7 +8,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from sqlalchemy import text
 
-from app.api import ad, admin, auth, imports, misc
+from app.api import ad, admin, auth, imports, misc, requests, supervisors
 from app.core.config import settings
 from app.core.redis import get_redis
 from app.db import engine
@@ -50,7 +50,8 @@ async def csrf_protect(request: Request, call_next):
     return response
 
 
-for r in (auth.router, admin.router, ad.router, imports.router, misc.router):
+for r in (auth.router, admin.router, ad.router, imports.router, misc.router, requests.router,
+          requests.validation_router, supervisors.router, supervisors.reset_router):
     app.include_router(r, prefix="/api/v1")
 
 
