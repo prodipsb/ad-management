@@ -10,7 +10,7 @@ from collections.abc import Callable
 from app.db import SessionLocal
 from app.models import AdJob
 from app.services import worker_queue as q
-from app.services.ad.base import AdUser, Directory, DirectoryError, NewUser
+from app.services.ad.base import AdUser, Directory, DirectoryError, NewUser, check_group_name
 
 DEFAULT_TIMEOUT = 90.0
 POLL = 0.5
@@ -81,6 +81,28 @@ class WorkerDirectory:
 
     def remove_from_group(self, guid: str, group_dn: str) -> None:
         self._run("remove_from_group", {"guid": guid, "group_dn": group_dn})
+
+    def create_group(self, name: str, description: str = "", scope: str = "global", category: str = "security") -> str:
+        name = check_group_name(name)
+        ou = getattr(self._reader, "groups_base", "")
+        if not ou or ou.lower() == getattr(self._reader, "base_dn", "").lower():
+            raise DirectoryError("Set a groups OU for this domain (Admin > Domains) before creating groups.")
+        res = self._run("create_group", {"name": name, "ou_dn": ou, "description": description or "",
+                                         "scope": scope, "category": category})
+        if not res.get("dn"):
+            raise DirectoryError("The AD worker did not return the new group's DN.")
+        return res["dn"]
+
+    def update_group(self, group_dn: str, name: str | None = None, description: str | None = None) -> str:
+        payload: dict = {"group_dn": group_dn}
+        if name is not None:
+            payload["name"] = check_group_name(name)
+        if description is not None:
+            payload["description"] = description
+        return self._run("update_group", payload).get("dn") or group_dn
+
+    def delete_group(self, group_dn: str, force: bool = False) -> None:
+        self._run("delete_group", {"group_dn": group_dn, "force": bool(force)})
 
     # ---- reads that may lag behind a write the worker just made on another DC
     def find_by_sam(self, sam: str) -> AdUser | None:

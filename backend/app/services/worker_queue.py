@@ -22,7 +22,8 @@ from app.models import AdJob, AdWorker
 from app.services import secret_store
 
 # The only operations a worker is ever asked to run.
-OPS = {"create_user", "set_enabled", "unlock", "reset_password", "add_to_group", "remove_from_group"}
+OPS = {"create_user", "set_enabled", "unlock", "reset_password", "add_to_group", "remove_from_group",
+       "create_group", "update_group", "delete_group"}
 SECRET_OPS = {"create_user", "reset_password"}
 
 SECRET_TTL = 600          # a password waits at most this long for a worker

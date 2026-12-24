@@ -88,6 +88,44 @@ class FakeAd:
     def cn_exists(self, ou, cn):
         return any(u["dn"].lower() == f"cn={cn},{ou}".lower() for u in self.users.values())
 
+    GROUPS_OU = "OU=Groups,DC=example,DC=test"
+
+    def list_groups(self, q="", limit=50):
+        return [self.group_info(dn) for n, dn in self.groups.items() if q.lower() in n.lower()][:limit]
+
+    def group_info(self, dn):
+        for n, d in self.groups.items():
+            if d.lower() == dn.lower():
+                cnt = sum(1 for u in self.users.values() if d in u["groups"])
+                return {"name": n, "dn": d, "description": "", "scope": "global", "category": "security",
+                        "member_count": cnt}
+        return None
+
+    def create_group(self, name, description="", scope="global", category="security"):
+        from app.services.ad.base import check_group_name
+
+        name = check_group_name(name)
+        if name in self.groups:
+            raise DirectoryError("A group with that name already exists.")
+        self.groups[name] = f"CN={name},{self.GROUPS_OU}"
+        return self.groups[name]
+
+    def update_group(self, dn, name=None, description=None):
+        old = next(n for n, d in self.groups.items() if d == dn)
+        if name and name != old:
+            new = f"CN={name},{self.GROUPS_OU}"
+            self.groups[name] = new
+            del self.groups[old]
+            for u in self.users.values():
+                u["groups"] = [new if g == dn else g for g in u["groups"]]
+            return new
+        return dn
+
+    def delete_group(self, dn, force=False):
+        self.groups = {n: d for n, d in self.groups.items() if d != dn}
+        for u in self.users.values():
+            u["groups"] = [g for g in u["groups"] if g != dn]
+
     def resolve_group(self, name):
         if name in self.groups.values():
             return name

@@ -95,9 +95,119 @@ def list_groups(q: str = "", domain_id: int | None = None, db: Session = Depends
     s = domain_for(db, user, domain_id)
     try:
         with directory_for(db, s) as d:
-            return d.list_groups(q.strip(), limit=100)
+            groups = d.list_groups(q.strip(), limit=100)
+            return [{**g, "manageable": d.manageable_group(g["dn"])} for g in groups]
     except DirectoryError as e:
         raise _ad_error(e)
+
+
+# ---------------------------------------------------------------- group administration (create / edit / delete)
+class GroupCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=64)
+    description: str = Field("", max_length=1024)
+    scope: str = "global"
+    category: str = "security"
+
+
+class GroupUpdate(BaseModel):
+    group_dn: str = Field(min_length=3, max_length=512)
+    name: str | None = Field(None, min_length=1, max_length=64)
+    description: str | None = Field(None, max_length=1024)
+
+
+def _group_references(db: Session, domain_id: int, dn: str, name: str) -> list[str]:
+    """Open requests and templates that still name this group: changing or deleting it would break them."""
+    keys = {dn.lower(), name.lower()}
+
+    def hit(groups) -> bool:
+        return any(str(g).strip().lower() in keys for g in (groups or []))
+
+    out = []
+    for r in db.scalars(select(ProvisionRequest).where(ProvisionRequest.domain_id == domain_id,
+                                                       ProvisionRequest.status.notin_(["provisioned", "rejected"]))):
+        if hit(r.groups):
+            out.append(f"request #{r.id}")
+    for t in db.scalars(select(UserTemplate)):
+        if hit(t.groups):
+            out.append(f"template '{t.name}'")
+    return out
+
+
+@router.post("/groups", status_code=201)
+def create_group(body: GroupCreate, request: Request, domain_id: int | None = None, db: Session = Depends(get_db),
+                 actor: AppUser = Depends(require("ad.group.admin"))):
+    s = domain_for(db, user=actor, domain_id=domain_id)
+    try:
+        with directory_for(db, s) as d:
+            dn = d.create_group(body.name.strip(), body.description.strip(), body.scope, body.category)
+    except DirectoryError as e:
+        audit(actor, "ad.group.create", "ad_group", body.name, {"domain": s.name}, "failure", str(e),
+              ip=client_ip(request), domain_id=s.id)
+        code = 409 if "already exists" in str(e) else 422 if "name" in str(e).lower() else 502
+        raise HTTPException(code, str(e) if code != 502 else f"Active Directory: {e}")
+    audit(actor, "ad.group.create", "ad_group", dn, {"domain": s.name, "scope": body.scope, "category": body.category},
+          ip=client_ip(request), domain_id=s.id)
+    return {"dn": dn, "name": body.name.strip()}
+
+
+@router.patch("/groups")
+def update_group(body: GroupUpdate, request: Request, domain_id: int | None = None, db: Session = Depends(get_db),
+                 actor: AppUser = Depends(require("ad.group.admin"))):
+    s = domain_for(db, user=actor, domain_id=domain_id)
+    if body.name is None and body.description is None:
+        raise HTTPException(422, "Nothing to change.")
+    try:
+        with directory_for(db, s) as d:
+            dn = d.resolve_group(body.group_dn)
+            if not dn or not d.manageable_group(dn):
+                raise HTTPException(403 if dn else 404, "This group cannot be changed from here." if dn else "Group not found.")
+            renaming = body.name is not None and body.name.strip() != group_cn(dn)
+            if renaming:
+                refs = _group_references(db, s.id, dn, group_cn(dn))
+                if refs:
+                    raise HTTPException(409, "Renaming would break: " + ", ".join(refs[:5])
+                                        + ". Edit those first, or change only the description.")
+            new_dn = d.update_group(dn, body.name.strip() if body.name is not None else None,
+                                    body.description.strip() if body.description is not None else None)
+    except DirectoryError as e:
+        audit(actor, "ad.group.update", "ad_group", body.group_dn, {"domain": s.name}, "failure", str(e),
+              ip=client_ip(request), domain_id=s.id)
+        raise HTTPException(409 if "already exists" in str(e) else 502, f"Active Directory: {e}")
+    audit(actor, "ad.group.update", "ad_group", new_dn,
+          {"domain": s.name, "from": dn, "renamed": renaming, "description_changed": body.description is not None},
+          ip=client_ip(request), domain_id=s.id)
+    return {"dn": new_dn}
+
+
+@router.delete("/groups")
+def delete_group(request: Request, group_dn: str = Query(..., max_length=512), force: bool = False,
+                 domain_id: int | None = None, db: Session = Depends(get_db),
+                 actor: AppUser = Depends(require("ad.group.admin"))):
+    s = domain_for(db, user=actor, domain_id=domain_id)
+    try:
+        with directory_for(db, s) as d:
+            dn = d.resolve_group(group_dn)
+            if not dn:
+                raise HTTPException(404, "Group not found.")
+            if not d.manageable_group(dn):
+                raise HTTPException(403, "This group cannot be deleted from here: it is outside the groups OU "
+                                         "configured for this domain, or it is an administrative group.")
+            refs = _group_references(db, s.id, dn, group_cn(dn))
+            if refs:
+                raise HTTPException(409, "Still used by " + ", ".join(refs[:5]) + ". Remove it there first.")
+            info = d.group_info(dn) or {}
+            count = int(info.get("member_count", 0))
+            if count and not force:
+                raise HTTPException(409, {"code": "GROUP_NOT_EMPTY", "member_count": count,
+                                          "message": f"The group has {count} member(s). Confirm to delete it anyway."})
+            d.delete_group(dn, force=force)
+    except DirectoryError as e:
+        audit(actor, "ad.group.delete", "ad_group", group_dn, {"domain": s.name}, "failure", str(e),
+              ip=client_ip(request), domain_id=s.id)
+        raise _ad_error(e)
+    audit(actor, "ad.group.delete", "ad_group", dn, {"domain": s.name, "members_removed": count, "forced": force},
+          ip=client_ip(request), domain_id=s.id)
+    return {"deleted": dn, "members_removed": count}
 
 
 class CreateUserIn(BaseModel):

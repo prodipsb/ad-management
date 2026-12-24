@@ -3,10 +3,11 @@
 BeforeAll {
     # Stubs standing in for the ActiveDirectory module so Pester can mock them on any machine.
     foreach ($n in 'New-ADObject', 'Get-ADObject', 'Get-ADUser', 'Set-ADUser', 'Set-ADAccountPassword', 'Enable-ADAccount',
-                   'Disable-ADAccount', 'Unlock-ADAccount', 'Add-ADGroupMember', 'Remove-ADGroupMember', 'Remove-ADObject') {
+                   'Disable-ADAccount', 'Unlock-ADAccount', 'Add-ADGroupMember', 'Remove-ADGroupMember', 'Remove-ADObject',
+                   'New-ADGroup', 'Get-ADGroup', 'Set-ADGroup', 'Remove-ADGroup', 'Rename-ADObject') {
         Set-Item -Path "function:global:$n" -Value { [CmdletBinding()] param(
             $Name, $Type, $Path, $OtherAttributes, [switch]$PassThru, $Identity, $Members, $LDAPFilter, $Server,
-            $NewPassword, [switch]$Reset, $ChangePasswordAtLogon, $Properties, [switch]$Confirm) }
+            $NewPassword, [switch]$Reset, $ChangePasswordAtLogon, $Properties, [switch]$Confirm, $SamAccountName, $GroupScope, $GroupCategory, $Description, $NewName) }
     }
     Import-Module (Join-Path $PSScriptRoot '..' 'AdWorker.psm1') -Force
 
@@ -248,6 +249,56 @@ Describe 'operations on existing accounts' {
             Mock Set-ADAccountPassword -ModuleName AdWorker { throw 'policy rejected Tmp-Pw-123!' }
             $err = try { Invoke-AdJob @{ op = 'reset_password'; payload = @{ guid = $Guid; must_change = $true }; password = 'Tmp-Pw-123!' } $Cfg } catch { $_.Exception.Message }
             $err | Should -Not -Match 'Tmp-Pw'
+        }
+    }
+}
+
+Describe 'group administration' {
+    . {
+        BeforeEach {
+            $script:ou = 'OU=Groups,DC=corp,DC=example,DC=com'
+            $script:grp = [pscustomobject]@{ DistinguishedName = 'CN=Team A,OU=Groups,DC=corp,DC=example,DC=com'; Name = 'Team A'; adminCount = 0; member = @() }
+            Mock Get-ADGroup -ModuleName AdWorker { $script:grp }
+            Mock New-ADGroup -ModuleName AdWorker {}; Mock Set-ADGroup -ModuleName AdWorker {}
+            Mock Rename-ADObject -ModuleName AdWorker {}; Mock Remove-ADGroup -ModuleName AdWorker {}
+        }
+        It 'creates a group and reads it back' {
+            $r = Invoke-AdJob @{ op = 'create_group'; payload = @{ name = 'Team A'; ou_dn = $script:ou; description = 'd'; scope = 'global'; category = 'security' } } $Cfg
+            $r.dn | Should -Be 'CN=Team A,OU=Groups,DC=corp,DC=example,DC=com'
+            Should -ModuleName AdWorker -Invoke New-ADGroup -Times 1 -Exactly -ParameterFilter { $GroupScope -eq 'Global' -and $GroupCategory -eq 'Security' -and $Path -eq 'OU=Groups,DC=corp,DC=example,DC=com' }
+        }
+        It 'refuses to create <why>' -ForEach @(
+            @{ why = 'outside the groups roots'; o = @{ ou_dn = 'OU=Servers,DC=corp,DC=example,DC=com' } }
+            @{ why = 'an administrative name'; o = @{ name = 'Domain Admins' } }
+            @{ why = 'a name with a comma'; o = @{ name = 'a,b' } }
+            @{ why = 'an unknown scope'; o = @{ scope = 'forest' } }
+        ) {
+            $p = @{ name = 'Team A'; ou_dn = $script:ou; scope = 'global'; category = 'security' }
+            foreach ($k in $o.Keys) { $p[$k] = $o[$k] }
+            { Invoke-AdJob @{ op = 'create_group'; payload = $p } $Cfg } | Should -Throw
+            Should -ModuleName AdWorker -Invoke New-ADGroup -Times 0 -Exactly
+        }
+        It 'renames and changes the description' {
+            $r = Invoke-AdJob @{ op = 'update_group'; payload = @{ group_dn = $script:grp.DistinguishedName; name = 'Team B'; description = 'x' } } $Cfg
+            $r.dn | Should -Be 'CN=Team B,OU=Groups,DC=corp,DC=example,DC=com'
+            Should -ModuleName AdWorker -Invoke Rename-ADObject -Times 1 -Exactly
+            Should -ModuleName AdWorker -Invoke Set-ADGroup -Times 2 -Exactly
+        }
+        It 'refuses to touch administrative, protected or out-of-scope groups' {
+            { Invoke-AdJob @{ op = 'delete_group'; payload = @{ group_dn = 'CN=Domain Admins,OU=Groups,DC=corp,DC=example,DC=com' } } $Cfg } | Should -Throw '*administrative*'
+            { Invoke-AdJob @{ op = 'delete_group'; payload = @{ group_dn = 'CN=X,OU=Servers,DC=corp,DC=example,DC=com' } } $Cfg } | Should -Throw '*outside*'
+            $script:grp.adminCount = 1
+            { Invoke-AdJob @{ op = 'delete_group'; payload = @{ group_dn = $script:grp.DistinguishedName } } $Cfg } | Should -Throw '*Protected*'
+            Should -ModuleName AdWorker -Invoke Remove-ADGroup -Times 0 -Exactly
+        }
+        It 'deletes an empty group, and a non-empty one only when confirmed' {
+            Invoke-AdJob @{ op = 'delete_group'; payload = @{ group_dn = $script:grp.DistinguishedName } } $Cfg | Out-Null
+            Should -ModuleName AdWorker -Invoke Remove-ADGroup -Times 1 -Exactly
+            $script:grp.member = @('CN=a,OU=x', 'CN=b,OU=x')
+            { Invoke-AdJob @{ op = 'delete_group'; payload = @{ group_dn = $script:grp.DistinguishedName } } $Cfg } | Should -Throw '*member*'
+            Should -ModuleName AdWorker -Invoke Remove-ADGroup -Times 1 -Exactly
+            (Invoke-AdJob @{ op = 'delete_group'; payload = @{ group_dn = $script:grp.DistinguishedName; force = $true } } $Cfg).members_removed | Should -Be 2
+            Should -ModuleName AdWorker -Invoke Remove-ADGroup -Times 2 -Exactly
         }
     }
 }

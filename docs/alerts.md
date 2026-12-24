@@ -59,7 +59,7 @@ the bookmark loses what was overwritten. A read failure (for example, access den
 which raises a *Collector error* alert rather than failing silently.
 
 Permissions: `alert.view` (view alerts/events) and `alert.manage` (acknowledge/resolve, settings). New installs give
-view to IT Admin, SOC and Auditor, and manage to SOC; existing roles are not changed, so grant them under Admin → Roles.
+view and manage to SOC; existing roles are not changed, so grant them under Admin → Roles.
 
 ## Limits
 

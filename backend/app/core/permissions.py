@@ -8,6 +8,7 @@ PERMISSIONS: list[tuple[str, str, str]] = [
     ("ad.user.enable_disable", "AD users", "Enable and disable AD accounts"),
     ("ad.user.reset_password", "AD users", "Reset AD user passwords"),
     ("ad.group.manage", "AD users", "Add and remove users to/from groups below the configured groups OU"),
+    ("ad.group.admin", "AD users", "Create, rename, edit and delete groups below the configured groups OU"),
     ("ad.user.unlock", "AD users", "Unlock locked AD accounts"),
     ("ad.import.check", "Bulk import", "Run bulk name/login checks from CSV/Excel"),
     ("ad.import.create", "Bulk import", "Bulk create AD users from CSV/Excel"),
@@ -19,12 +20,12 @@ PERMISSIONS: list[tuple[str, str, str]] = [
     ("domain.manage", "Administration", "Add, disable and remove AD domains; grant users access to domains"),
     ("audit.view", "Audit", "View and export the audit log"),
     # Provisioning workflow (each step belongs to a different role)
-    ("request.create", "Provisioning workflow", "Upload employee files / create provisioning requests (Production Team)"),
+    ("request.create", "Provisioning workflow", "Upload employee files / create provisioning requests"),
     ("request.view", "Provisioning workflow", "View provisioning requests and their history"),
     ("request.soc_edit", "Provisioning workflow", "Review and edit naming suggestions, add comments (SOC)"),
-    ("request.confirm", "Provisioning workflow", "Confirm the final suggestion version (Production Team)"),
-    ("request.approve", "Provisioning workflow", "Approve or reject an exact suggestion version (Production Approver)"),
-    ("request.provision", "Provisioning workflow", "Provision approved requests in AD (IT Admin)"),
+    ("request.confirm", "Provisioning workflow", "Confirm the final suggestion version"),
+    ("request.approve", "Provisioning workflow", "Approve or reject an exact suggestion version"),
+    ("request.provision", "Provisioning workflow", "Provision approved requests in AD"),
     ("ad.validation.manage", "Administration", "Run the inetOrgPerson validation checklist and release production writes"),
     # Directory synchronisation
     ("worker.manage", "Administration", "Register, rotate and disable PowerShell workers; switch a domain's write mode"),
@@ -40,7 +41,7 @@ PERMISSIONS: list[tuple[str, str, str]] = [
     ("supervisor.manage", "Supervisors", "Assign and reassign employees to supervisors"),
     ("supervisor.view", "Supervisors", "Search supervisor/employee mappings and history"),
     ("password.reset.assigned", "Password reset", "Reset passwords of employees assigned to you"),
-    ("password.reset.monitoring", "Password reset", "Reset passwords within your role's OU scope (Monitoring Team)"),
+    ("password.reset.monitoring", "Password reset", "Reset passwords within your role's OU scope"),
 ]
 
 ALL_CODES = [p[0] for p in PERMISSIONS]
@@ -53,36 +54,9 @@ DEFAULT_ROLES: dict[str, tuple[str, list[str]]] = {
         "Views assigned employees and resets their passwords only",
         ["supervisor.view", "password.reset.assigned"],
     ),
-    "IT Admin": (
-        "Provisions approved requests and performs authorised AD operations",
-        ["ad.user.view", "ad.user.namecheck", "ad.user.enable_disable", "ad.user.unlock", "ad.group.manage", "request.view",
-         "request.provision", "supervisor.view", "supervisor.manage", "sync.view", "sync.manage", "monitoring.view", "report.view", "alert.view"],
-    ),
     "SOC": (
         "Reviews and edits naming suggestions",
         ["ad.user.view", "ad.user.namecheck", "request.view", "request.soc_edit", "sync.view", "monitoring.view",
          "alert.view", "alert.manage"],
-    ),
-    "Production Team": (
-        "Uploads employee files and confirms the final suggestion",
-        ["ad.import.check", "request.create", "request.view", "request.confirm"],
-    ),
-    "Production Approver": (
-        "Approves or rejects the exact submitted version",
-        ["request.view", "request.approve"],
-    ),
-    "Monitoring Team": (
-        "Scoped monitoring and password resets (restrict with OU scopes)",
-        ["ad.user.view", "password.reset.monitoring", "supervisor.view", "sync.view", "monitoring.view",
-         "report.view", "report.export"],
-    ),
-    "Auditor": (
-        "Read-only access to audit and requests",
-        ["audit.view", "request.view", "supervisor.view", "sync.view", "monitoring.view", "report.view",
-         "report.export", "alert.view"],
-    ),
-    "Manager": (
-        "Checks names, reviews imports and audit history",
-        ["ad.user.view", "ad.user.namecheck", "ad.import.check", "ad.import.view_all", "audit.view"],
     ),
 }

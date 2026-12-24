@@ -13,8 +13,9 @@ from sqlalchemy import func, or_, select
 from app.core.clock import utcnow
 from app.core.security import hash_password, verify_password
 from app.db import SessionLocal
-from app.models import MockAdUser
-from app.services.ad.base import AdUser, DirectoryError, NewUser, group_cn, parent_dn, PRIVILEGED_GROUPS
+from app.models import MockAdGroup, MockAdUser
+from app.services.ad.base import (GROUP_CATEGORIES, GROUP_SCOPES, PRIVILEGED_GROUPS, AdUser, DirectoryError, NewUser,
+                                  check_group_name, group_cn, parent_dn)
 
 
 def mock_ous(base_dn: str) -> list[dict]:
@@ -29,12 +30,6 @@ def mock_ous(base_dn: str) -> list[dict]:
         ("Disabled Users", f"OU=Disabled Users,{root}"),
     ]
     return [{"name": n, "dn": dn} for n, dn in names]
-
-
-def mock_groups(base_dn: str) -> list[dict]:
-    root = f"OU=Groups,OU=Genex,{base_dn}"
-    names = ["All Staff", "Finance Team", "IT Team", "VPN Users", "Dhaka Office", "Chattogram Office"]
-    return [{"name": n, "dn": f"CN={n},{root}"} for n in names]
 
 
 def _like_escape(value: str) -> str:
@@ -133,12 +128,79 @@ class MockDirectory:
     def all_users(self) -> list[AdUser]:
         return [self._to_user(m) for m in self.db.scalars(self._sel(MockAdUser))]
 
+    # ---- groups (stored in mock_ad_groups; none exist until somebody creates them)
+    @property
+    def groups_root(self) -> str:
+        return f"OU=Groups,OU=Genex,{self.base_dn}"
+
+    def _group_rows(self) -> list[MockAdGroup]:
+        return list(self.db.scalars(select(MockAdGroup).where(
+            MockAdGroup.dn.like("%," + _like_escape(self.base_dn), escape="\\")).order_by(MockAdGroup.name)))
+
+    def _gdict(self, g: MockAdGroup, counts: dict[str, int] | None = None) -> dict:
+        n = (counts if counts is not None else self._counts()).get(g.dn.lower(), 0)
+        return {"name": g.name, "dn": g.dn, "description": g.description, "scope": g.scope,
+                "category": g.category, "member_count": n}
+
+    def _counts(self) -> dict[str, int]:
+        c: dict[str, int] = {}
+        for groups in self.db.scalars(self._sel(MockAdUser.groups)):
+            for g in groups or []:
+                c[g.lower()] = c.get(g.lower(), 0) + 1
+        return c
+
+    def _group(self, dn: str) -> MockAdGroup | None:
+        return next((g for g in self._group_rows() if g.dn.lower() == dn.strip().lower()), None)
+
     def all_groups(self) -> list[dict]:
-        return mock_groups(self.base_dn)
+        return [{"name": g.name, "dn": g.dn} for g in self._group_rows()]
 
     def manageable_group(self, dn: str) -> bool:
-        return any(g["dn"].lower() == dn.lower() for g in mock_groups(self.base_dn)) \
-            and group_cn(dn).lower() not in PRIVILEGED_GROUPS
+        return self._group(dn) is not None and group_cn(dn).lower() not in PRIVILEGED_GROUPS
+
+    def group_info(self, group_dn: str) -> dict | None:
+        g = self._group(group_dn)
+        return self._gdict(g) if g else None
+
+    def create_group(self, name: str, description: str = "", scope: str = "global", category: str = "security") -> str:
+        name = check_group_name(name)
+        if scope not in GROUP_SCOPES or category not in GROUP_CATEGORIES:
+            raise DirectoryError("Unknown group scope or category.")
+        if any(g.name.lower() == name.lower() for g in self._group_rows()):
+            raise DirectoryError("A group with that name already exists.")
+        dn = f"CN={name},{self.groups_root}"
+        self.db.add(MockAdGroup(dn=dn, name=name, description=(description or "")[:1024], scope=scope, category=category))
+        self.db.commit()
+        return dn
+
+    def update_group(self, group_dn: str, name: str | None = None, description: str | None = None) -> str:
+        g = self._group(group_dn)
+        if not g or not self.manageable_group(g.dn):
+            raise DirectoryError("This group cannot be changed from here.")
+        old = g.dn
+        if description is not None:
+            g.description = description[:1024]
+        if name is not None and name.strip() != g.name:
+            name = check_group_name(name)
+            if any(x.name.lower() == name.lower() and x.id != g.id for x in self._group_rows()):
+                raise DirectoryError("A group with that name already exists.")
+            g.name = name
+            g.dn = f"CN={name},{parent_dn(old)}"
+            for m in self.db.scalars(self._sel(MockAdUser)):
+                if any(x.lower() == old.lower() for x in (m.groups or [])):
+                    m.groups = [g.dn if x.lower() == old.lower() else x for x in m.groups]
+        self.db.commit()
+        return g.dn
+
+    def delete_group(self, group_dn: str, force: bool = False) -> None:
+        g = self._group(group_dn)
+        if not g or not self.manageable_group(g.dn):
+            raise DirectoryError("This group cannot be deleted from here.")
+        for m in self.db.scalars(self._sel(MockAdUser)):
+            if any(x.lower() == g.dn.lower() for x in (m.groups or [])):
+                m.groups = [x for x in m.groups if x.lower() != g.dn.lower()]
+        self.db.delete(g)
+        self.db.commit()
 
     def group_members(self, group_dn: str) -> list[AdUser]:
         return [self._to_user(m) for m in self.db.scalars(self._sel(MockAdUser)) if group_dn.lower() in
@@ -160,16 +222,15 @@ class MockDirectory:
         self.db.commit()
 
     def list_groups(self, q: str = "", limit: int = 50) -> list[dict]:
-        groups = mock_groups(self.base_dn)
-        if q:
-            groups = [g for g in groups if q.lower() in g["name"].lower()]
-        return groups[:limit]
+        counts = self._counts()
+        rows = [g for g in self._group_rows() if not q or q.lower() in g.name.lower()]
+        return [self._gdict(g, counts) for g in rows[:limit]]
 
     def resolve_group(self, name_or_dn: str) -> str | None:
         v = name_or_dn.strip().lower()
-        for g in mock_groups(self.base_dn):
-            if v in (g["name"].lower(), g["dn"].lower()):
-                return g["dn"]
+        for g in self._group_rows():
+            if v in (g.name.lower(), g.dn.lower()):
+                return g.dn
         return None
 
     def ou_exists(self, dn: str) -> bool:

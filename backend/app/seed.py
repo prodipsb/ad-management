@@ -10,7 +10,7 @@ from app.core.permissions import ADMIN_ROLE, DEFAULT_ROLES, PERMISSIONS
 from app.core.security import encrypt, hash_password
 from app.db import SessionLocal
 from app.models import AdSettings, AppUser, MockAdUser, Permission, Role
-from app.services.ad.mock import mock_groups, mock_ous
+from app.services.ad.mock import mock_ous
 
 log = logging.getLogger("seed")
 logging.basicConfig(level=logging.INFO)
@@ -90,13 +90,12 @@ def seed_mock_directory(db, base_dn: str, upn_suffix: str) -> None:
     if db.scalar(select(func.count()).select_from(MockAdUser)):
         return
     ous = {o["name"]: o["dn"] for o in mock_ous(base_dn)}
-    groups = mock_groups(base_dn)
     pw = hash_password("Mock-Passw0rd!")
     for display, sam, first, last, ou, enabled, locked in MOCK_USERS:
         db.add(MockAdUser(
             object_guid=str(uuid.uuid4()), sam=sam, display_name=display, cn=display, given_name=first, sn=last,
             upn=f"{sam}@{upn_suffix}", mail=f"{sam.split('.', 1)[-1]}@{upn_suffix}", dn=f"CN={display},{ous[ou]}",
-            enabled=enabled, locked=locked, password_hash=pw, groups=[groups[0]["dn"]],
+            enabled=enabled, locked=locked, password_hash=pw, groups=[],
             attributes={"department": ou, "company": "Genex"},
         ))
     log.info("Seeded mock directory with %d users", len(MOCK_USERS))

@@ -44,6 +44,9 @@ and the people who can use it are the assets that matter. Statements below descr
   checklist; the server re-runs the automated checks on confirmation.
 * Group membership changes are limited to groups below the domain's groups OU and never touch administrative
   groups (Domain Admins, Enterprise Admins, Schema Admins, operators and similar).
+* Group create/rename/delete (`ad.group.admin`) use the same boundary: only below the groups OU, never an administrative
+  name or group, and never a group an open request or template still uses. The delegation needs *create/delete group
+  objects* and full control on group objects **on the Groups OU only** (lab: `OU=Groups,OU=Genex`); grant nothing wider.
 
 **Secrets**
 * AD service-account passwords: Fernet-encrypted in the database with `ENCRYPTION_KEY`; never returned by any API.

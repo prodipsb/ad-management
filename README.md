@@ -31,6 +31,9 @@ disabled user), so everything can be tried without touching the domain.
 
 LDAPS is required to set passwords. Plain LDAP (389) can search but AD refuses `unicodePwd` over it.
 
+## Try the whole flow yourself
+Step-by-step test with 50 sample employees against the lab domain: [docs/test-flow.md](docs/test-flow.md) (data: `docs/sample-data/requests-50.csv`).
+
 ## Lab Active Directory (laptop / development)
 
 `docker-compose.dev.yml` adds `samba-ad`, a real AD-compatible domain controller (Samba, built from Debian
@@ -74,10 +77,10 @@ properties, secret handling and the threat model are in [docs/security.md](docs/
 | Role | Default permissions |
 |------|---------------------|
 | Admin (system) | everything, all OUs, cannot be edited or deleted |
-| Supervisor | search, name check, create (single + bulk), enable/disable, reset password, unlock |
-| Manager | search, name check, bulk check only, see all imports, audit log |
+| Supervisor | view assigned employees and reset their passwords only |
+| SOC | search and name check, review naming suggestions, sync and monitoring views, alerts |
 
-Admins can change Supervisor/Manager, add roles and limit any role to **OUs**: users with that role can then only
+Admins can change Supervisor/SOC, add roles and limit any role to **OUs**: users with that role can then only
 create or change accounts in those OUs (and below). A role with no OU list is unrestricted.
 
 ## Naming rules (from the PowerShell script)
@@ -136,17 +139,17 @@ AD cache sync, bulk update/disable, multi-domain, HR API keys, sign-in via AD gr
 
 | Step | Role (permission) | Rule enforced on the server |
 |---|---|---|
-| Upload CSV/XLSX or create request | Production Team (`request.create`) | name suggestions come from the naming rules; checks AD and open requests |
+| Upload CSV/XLSX or create request | Admin (`request.create`) | name suggestions come from the naming rules; checks AD and open requests |
 | Review / edit suggestion | SOC (`request.soc_edit`) | every edit is a new immutable version; edit after approval voids it |
-| Confirm final version | Production Team (`request.confirm`) | names an exact version |
-| Approve / reject | Production Approver (`request.approve`) | exact version; rejection needs a reason; approver != confirmer != requester |
-| Provision | IT Admin (`request.provision`) | re-checks AD + approval, atomic claim, idempotent, verifies the result, stores GUID/SID/DN |
+| Confirm final version | Admin (`request.confirm`) | names an exact version |
+| Approve / reject | a second Admin (`request.approve`) | exact version; rejection needs a reason; approver != confirmer != requester |
+| Provision | Admin, not the approver (`request.provision`) | re-checks AD + approval, atomic claim, idempotent, verifies the result, stores GUID/SID/DN |
 
 Accounts are created as `inetOrgPerson` and **production creation is blocked until the validation checklist is confirmed**
 (Admin > inetOrgPerson validation, [docs/ad-validation](docs/ad-validation/inetOrgPerson-validation.md)).
 
 Supervisor mapping (`/supervisors`) keeps assignment history. Password reset (`/password-reset`) is limited to assigned
-employees (Supervisor) or the role's OU scope (Monitoring Team); the temporary password goes only to the requester's
+employees (`password.reset.assigned`) or the role's OU scope (`password.reset.monitoring`); the temporary password goes only to the requester's
 e-mail via SMTP (`SMTP_*` in `.env`) and is never stored, logged or returned.
 
 Tests: `docker compose exec backend python -m pytest -q`.
@@ -186,7 +189,7 @@ list of what changed (enabled/disabled, locked, moved, group membership; capped 
 - **Removed accounts** are kept and flagged, never deleted, so history survives; they come back as "restored".
 - **Permissions:** `sync.view` (history and the synchronised users, limited to the viewer's OU scope; scoped roles
   do not get the per-person change list) and `sync.manage` (run now, schedule). Existing roles are not changed on
-  upgrade: grant them under Admin → Roles. New installs give `sync.view` to SOC, Monitoring and Auditor.
+  upgrade: grant them under Admin → Roles. New installs give `sync.view` to SOC.
 - The snapshot covers the whole base DN, so built-in accounts (Administrator, Guest) appear in it.
 
 ### Monitoring and reports
@@ -207,15 +210,15 @@ and export to CSV, Excel and PDF (PDF: first 2,000 rows; all formats cap at 50,0
   caller may not run answers "not found". User reports are limited to the caller's OU scope.
 - Cells starting with `= + - @` are prefixed with `'` so exports cannot carry spreadsheet formulas. Reset reports
   never contain passwords.
-- New installs give `monitoring.view` to IT Admin, SOC, Monitoring and Auditor, and `report.view`/`report.export`
-  to Monitoring and Auditor (IT Admin: view only). Existing roles are not changed on upgrade.
+- New installs give `monitoring.view` to SOC; `report.view`/`report.export` only to Admin. Existing roles are not changed on upgrade.
 - Windows security events and e-mail alerts are optional and collected by the worker: see **Alerts** below.
   There is no webhook/SIEM output yet.
 
 ### Employee profile and group management
 Find users → open a person for a profile: live AD attributes, groups, and (only where the viewer holds the
 permission) their supervisor, provisioning requests and recent password resets. The **Groups** page lists groups
-and their direct members (nested groups are not expanded).
+and their direct members (nested groups are not expanded). Users with `ad.group.admin` can **create, edit (rename,
+description) and delete** groups there; nothing is pre-loaded.
 
 - Adding or removing a member needs `ad.group.manage`, the person must be inside the caller's OU scope, and the
   domain must be one the caller may use. Each change is read back, is idempotent, and is audited with the domain.
@@ -223,7 +226,13 @@ and their direct members (nested groups are not expanded).
   (Domain Admins, Enterprise Admins, Schema Admins, Administrators, operators, DnsAdmins, Domain Controllers and
   similar) are refused even if they sit inside it. Such groups show as read-only. If the groups OU is left empty the
   whole domain counts as "below it", so keep it set (Admin → AD settings); the administrative-group list still applies.
-- Existing roles are not changed on upgrade: grant `ad.group.manage` under Admin → Roles (new installs: IT Admin).
+- **Group administration** (`ad.group.admin`, default: Admin): scope and type are chosen at creation and
+  cannot be changed. Names are validated (1–64 chars, no `\ / [ ] : ; | = , + * ? < > " @`) and administrative names are
+  refused. Rename and delete are refused while an open request or a template lists the group; deleting a group that has
+  members needs a second confirmation. Everything is audited with the domain. Needs the service account to be allowed to
+  create/delete group objects below the Groups OU (the lab seed does this; for production see `docs/security.md`).
+  In worker mode the same three operations run through the PowerShell worker, which enforces the same limits itself.
+- Existing roles are not changed on upgrade: grant `ad.group.manage` and `ad.group.admin` under Admin → Roles.
 
 ### Windows PowerShell worker (optional)
 Per domain, AD writes can run on a Windows host instead of in the backend: a PowerShell agent pulls jobs over HTTPS,
@@ -241,5 +250,5 @@ are not added to existing roles on upgrade.
 ### Known gaps against the brief
 AD writes use LDAPS from the backend unless a domain is switched to the optional Windows PowerShell worker
 (see below; not yet validated on a real Windows domain controller);
-no webhook/SIEM alert output; no group creation/deletion or nested-group view; no MFA enforcement for privileged roles. Direct CSV bulk creation (`ad.import.create`) skips the approval workflow, so it is disabled by default
+no webhook/SIEM alert output; no nested-group view; no MFA enforcement for privileged roles. Direct CSV bulk creation (`ad.import.create`) skips the approval workflow, so it is disabled by default
 (`ALLOW_DIRECT_BULK_CREATE=false`); check-only imports still work and bulk creation goes through Requests. Existing databases keep their old role permissions: after an upgrade run `docker compose exec backend python -m app.seed --grant-default-permissions` (dry run, lists what the built-in roles are missing) and add `--apply` once you have reviewed it. It only adds, and never touches Admin or custom roles.

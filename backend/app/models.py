@@ -260,6 +260,20 @@ class MockAdUser(Base):
     last_logon: Mapped[datetime | None] = mapped_column(DateTime)
 
 
+class MockAdGroup(Base):
+    """Groups of the built-in test directory. Created by people through the app; none are pre-loaded."""
+
+    __tablename__ = "mock_ad_groups"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    dn: Mapped[str] = mapped_column(String(512), unique=True)
+    name: Mapped[str] = mapped_column(String(64))
+    description: Mapped[str] = mapped_column(String(1024), default="")
+    scope: Mapped[str] = mapped_column(String(16), default="global")
+    category: Mapped[str] = mapped_column(String(16), default="security")
+    when_created: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
+
+
 # ---------------------------------------------------------------------------
 # Provisioning workflow: request -> immutable suggestion versions -> decisions bound to a version
 # ---------------------------------------------------------------------------

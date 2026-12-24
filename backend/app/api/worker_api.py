@@ -160,7 +160,9 @@ class ResultIn(BaseModel):
 
 _AUDIT_ACTION = {"create_user": "worker.ad.create_user", "set_enabled": "worker.ad.set_enabled",
                  "unlock": "worker.ad.unlock", "reset_password": "worker.ad.reset_password",
-                 "add_to_group": "worker.ad.add_to_group", "remove_from_group": "worker.ad.remove_from_group"}
+                 "add_to_group": "worker.ad.add_to_group", "remove_from_group": "worker.ad.remove_from_group",
+                 "create_group": "worker.ad.create_group", "update_group": "worker.ad.update_group",
+                 "delete_group": "worker.ad.delete_group"}
 
 
 @router.post("/jobs/{job_id}/result")
@@ -175,7 +177,8 @@ def post_result(job_id: int, body: ResultIn, request: Request, w: AdWorker = Dep
         raise HTTPException(422, "create_user results must include the DN.")
     if not q.complete(db, w, job_id, body.ok, body.result, body.error):
         raise HTTPException(409, "This job is no longer awaiting a result.")
-    target = (job.payload or {}).get("sam") or (job.payload or {}).get("guid", "")
+    target = (job.payload or {}).get("sam") or (job.payload or {}).get("guid") \
+        or (job.payload or {}).get("group_dn") or (job.payload or {}).get("name", "")
     audit(None, _AUDIT_ACTION.get(job.op, "worker.ad." + job.op), "ad_job", f"{job.id}:{target}",
           {"worker": w.name, "domain_id": job.domain_id}, result="success" if body.ok else "failure",
           message=None if body.ok else (body.error or "")[:500], ip=client_ip(request),

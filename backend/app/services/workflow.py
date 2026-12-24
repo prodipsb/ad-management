@@ -184,7 +184,7 @@ def edit_suggestion(db: Session, actor, request_id: int, *, display_name: str, s
 
 
 def submit_to_production(db: Session, actor, request_id: int, conflicts: list[str] | None = None) -> ProvisionRequest:
-    """SOC sends the final version to the Production Team."""
+    """SOC sends the final version for confirmation."""
     req = _lock(db, request_id)
     if req.status != PENDING_SOC:
         raise WorkflowError(f"Only requests in '{PENDING_SOC}' can be submitted (now '{req.status}').")

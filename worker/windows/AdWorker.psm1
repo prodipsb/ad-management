@@ -22,7 +22,8 @@ $script:DefaultPrivilegedGroups = @(
     'dnsadmins', 'key admins', 'enterprise key admins', 'cert publishers', 'domain controllers',
     'read-only domain controllers', 'protected users')
 
-$script:AllowedOps = @('create_user', 'set_enabled', 'unlock', 'reset_password', 'add_to_group', 'remove_from_group')
+$script:AllowedOps = @('create_user', 'set_enabled', 'unlock', 'reset_password', 'add_to_group', 'remove_from_group',
+                         'create_group', 'update_group', 'delete_group')
 $script:GuidRegex = '^[0-9a-fA-F]{8}-([0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$'
 
 # ------------------------------------------------------------------------------------------------ logging
@@ -253,12 +254,59 @@ function Assert-JobAllowed {
         return
     }
 
+    if ($op -in @('create_group', 'update_group', 'delete_group')) {
+        Assert-GroupJob $op $p $Cfg
+        return
+    }
+
     if (-not $p.guid -or $p.guid -notmatch $script:GuidRegex) { throw "$op`: invalid account GUID." }
     if ($op -in @('add_to_group', 'remove_from_group')) {
         if (-not $p.group_dn) { throw "$op`: group_dn is missing." }
         Assert-GroupAllowed $p.group_dn $Cfg
     }
     if ($op -eq 'set_enabled' -and $p.enabled -isnot [bool]) { throw 'set_enabled: enabled must be true or false.' }
+}
+
+function Assert-GroupName {
+    param([string]$Name, [string]$Op)
+    if (-not $Name -or $Name.Trim().Length -lt 1 -or $Name.Length -gt 64) { throw "$Op`: a group name must be 1 to 64 characters." }
+    if ($Name -match '[\\/\[\]:;|=,+*?<>"@\x00-\x1f]' -or $Name.StartsWith('#') -or $Name.StartsWith(' ') -or $Name.EndsWith('.')) { throw "$Op`: the group name contains characters that are not allowed." }
+}
+
+function Assert-GroupJob {
+    param([string]$Op, [hashtable]$P, [hashtable]$Cfg)
+    if ($Op -eq 'create_group') {
+        if (-not $P.ou_dn -or $P.ou_dn -isnot [string]) { throw 'create_group: ou_dn is missing.' }
+        Assert-GroupName $P.name 'create_group'
+        if ($P.scope -notin @('global', 'domainlocal', 'universal')) { throw 'create_group: unknown scope.' }
+        if ($P.category -notin @('security', 'distribution')) { throw 'create_group: unknown category.' }
+        if (-not (Test-DnUnder $P.ou_dn @($Cfg.AllowedGroupRoots))) { throw 'create_group: the target OU is outside the groups this worker may change.' }
+        $newDn = 'CN=' + (($P.name -replace '([\\,+"<>;=#])', '\$1')) + ',' + $P.ou_dn
+        if (Test-PrivilegedGroupDn $newDn @($Cfg.PrivilegedGroups)) { throw 'create_group: that name belongs to an administrative group.' }
+        return
+    }
+    if (-not $P.group_dn -or $P.group_dn -isnot [string]) { throw "$Op`: group_dn is missing." }
+    Assert-GroupAllowed $P.group_dn $Cfg
+    if ($Op -eq 'update_group') {
+        if ($null -eq $P.name -and $null -eq $P.description) { throw 'update_group: nothing to change.' }
+        if ($null -ne $P.name) {
+            Assert-GroupName $P.name 'update_group'
+            $parent = Get-DnParent $P.group_dn
+            if (Test-PrivilegedGroupDn ('CN=' + $P.name + ',' + $parent) @($Cfg.PrivilegedGroups)) { throw 'update_group: that name belongs to an administrative group.' }
+        }
+        if ($null -ne $P.description -and $P.description.Length -gt 1024) { throw 'update_group: description is too long.' }
+    }
+}
+
+function Resolve-TargetGroup {
+    # The group an operation acts on, re-read from AD and re-checked against this worker's own scope.
+    param([string]$Dn, [hashtable]$Cfg)
+    $srv = Get-AdServerArgs $Cfg
+    $g = Get-ADGroup -Identity $Dn -Properties adminCount, member, description @srv
+    if (-not $g) { throw 'Group not found.' }
+    Assert-GroupAllowed $g.DistinguishedName $Cfg
+    if ($g.adminCount -eq 1) { throw 'Protected (adminCount=1) groups are never changed by this worker.' }
+    $g
 }
 
 function Assert-GroupAllowed {
@@ -384,6 +432,35 @@ function Invoke-AdJob {
                 if ($p.must_change -ne $false) { Set-ADUser -Identity $u.DistinguishedName -ChangePasswordAtLogon $true @srv }
             } catch { throw (Hide-Secret $_.Exception.Message $Job.password) }
             return @{}
+        }
+        'create_group' {
+            $scope = @{ global = 'Global'; domainlocal = 'DomainLocal'; universal = 'Universal' }[$p.scope]
+            $cat = @{ security = 'Security'; distribution = 'Distribution' }[$p.category]
+            $args2 = @{ Name = $p.name; SamAccountName = $p.name; Path = $p.ou_dn; GroupScope = $scope; GroupCategory = $cat }
+            if ($p.description) { $args2.Description = [string]$p.description }
+            New-ADGroup @args2 @srv
+            $newDn = 'CN=' + (($p.name -replace '([\\,+"<>;=#])', '\$1')) + ',' + $p.ou_dn
+            $g = Get-ADGroup -Identity $newDn @srv
+            if (-not $g) { throw 'The group was created but could not be read back.' }
+            return @{ dn = [string]$g.DistinguishedName }
+        }
+        'update_group' {
+            $g = Resolve-TargetGroup $p.group_dn $Cfg
+            $dn = [string]$g.DistinguishedName
+            if ($null -ne $p.description) { Set-ADGroup -Identity $dn -Description ([string]$p.description) @srv }
+            if ($null -ne $p.name -and $p.name -ne $g.Name) {
+                Rename-ADObject -Identity $dn -NewName $p.name @srv
+                $dn = 'CN=' + (($p.name -replace '([\\,+"<>;=#])', '\$1')) + ',' + (Get-DnParent $dn)
+                Set-ADGroup -Identity $dn -SamAccountName $p.name @srv
+            }
+            return @{ dn = $dn }
+        }
+        'delete_group' {
+            $g = Resolve-TargetGroup $p.group_dn $Cfg
+            $n = @($g.member).Count
+            if ($n -gt 0 -and $p.force -ne $true) { throw "delete_group: the group has $n member(s) and the job did not confirm deleting it." }
+            Remove-ADGroup -Identity ([string]$g.DistinguishedName) -Confirm:$false @srv
+            return @{ members_removed = $n }
         }
         'add_to_group' {
             $u = Resolve-TargetUser $p.guid $Cfg

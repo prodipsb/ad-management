@@ -72,7 +72,7 @@ export default function RequestDetail() {
                 <Button variant="secondary" loading={check.isPending} onClick={() => check.mutate()}>Check availability</Button>
               </>
             )}
-            {can("request.soc_edit") && s === "pending_soc" && <Button loading={act.isPending} onClick={() => act.mutate({ path: "submit" })}>Send to Production Team</Button>}
+            {can("request.soc_edit") && s === "pending_soc" && <Button loading={act.isPending} onClick={() => act.mutate({ path: "submit" })}>Send for confirmation</Button>}
             {can("request.confirm") && s === "pending_confirmation" && (
               <>
                 <Button loading={act.isPending} onClick={() => act.mutate({ path: "confirm", body: { version_no: ver } })}>Confirm v{ver}</Button>

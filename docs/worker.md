@@ -44,7 +44,7 @@ switches it (Admin → AD workers).
 | Setting | Effect |
 |---|---|
 | `AllowedOuRoots` | accounts are created only below these OUs; existing accounts are changed only below them |
-| `AllowedGroupRoots` | group membership is changed only for groups below these containers |
+| `AllowedGroupRoots` | groups are created, renamed, deleted and have their membership changed only below these containers (never a privileged name, never `adminCount=1`; deleting a non-empty group needs the job's `force`) |
 | `AllowedObjectClasses` | default `inetOrgPerson` only; a job asking for `user` is refused |
 | `RequiredSamPrefix`, `MaxSamLength` | default `genex.` and 20 |
 | `PrivilegedGroups` | added to the built-in list (Domain/Enterprise/Schema Admins, Administrators, operators, DnsAdmins, …) that is always protected |

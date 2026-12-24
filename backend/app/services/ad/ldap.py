@@ -31,8 +31,12 @@ from app.services.ad.base import (
     OBJECT_CLASS_CHAIN,
     AdUser,
     DirectoryError,
+    GROUP_CATEGORIES,
+    GROUP_SCOPES,
     NewUser,
+    check_group_name,
     dn_in_scope,
+    group_cn,
     group_manageable,
 )
 
@@ -312,11 +316,72 @@ class LdapDirectory:
     def remove_from_group(self, guid: str, group_dn: str) -> None:
         self._change_member(guid, group_dn, MODIFY_DELETE)
 
+    def _gentry(self, e: dict) -> dict:
+        raw = _raw_map(e)
+        gt = 0
+        try:
+            gt = int(_str(raw, "groupType") or 0)
+        except ValueError:
+            pass
+        scope = "global" if gt & 2 else "domainlocal" if gt & 4 else "universal" if gt & 8 else "global"
+        members = raw.get("member") or []
+        return {"name": _str(raw, "cn"), "dn": e["dn"], "description": _str(raw, "description"), "scope": scope,
+                "category": "security" if gt & -2147483648 else "distribution", "member_count": len(members)}
+
     def list_groups(self, q: str = "", limit: int = 50) -> list[dict]:
         flt = f"(&(objectClass=group)(cn=*{_esc(q)}*))" if q else "(objectClass=group)"
-        res = self._search(self.groups_base, flt, ["cn"], size_limit=limit)
-        groups = [{"name": _str(_raw_map(e), "cn"), "dn": e["dn"]} for e in res]
-        return sorted(groups, key=lambda g: g["name"].lower())
+        res = self._search(self.groups_base, flt, ["cn", "description", "groupType", "member"], size_limit=limit)
+        return sorted((self._gentry(e) for e in res), key=lambda g: g["name"].lower())
+
+    def group_info(self, group_dn: str) -> dict | None:
+        if not dn_in_scope(group_dn, [self.groups_base]):
+            return None
+        res = self._search(group_dn, "(objectClass=group)", ["cn", "description", "groupType", "member"],
+                           scope=BASE, size_limit=1)
+        return self._gentry(res[0]) if res else None
+
+    def create_group(self, name: str, description: str = "", scope: str = "global", category: str = "security") -> str:
+        name = check_group_name(name)
+        if scope not in GROUP_SCOPES or category not in GROUP_CATEGORIES:
+            raise DirectoryError("Unknown group scope or category.")
+        if self.groups_base.lower() == self.base_dn.lower():
+            raise DirectoryError("Set a groups OU for this domain (Admin > Domains) before creating groups.")
+        bit = {"global": 2, "domainlocal": 4, "universal": 8}[scope]
+        gtype = bit | (-2147483648 if category == "security" else 0)
+        dn = f"CN={escape_rdn(name)},{self.groups_base}"
+        attrs = {"sAMAccountName": name, "groupType": gtype}
+        if description:
+            attrs["description"] = description[:1024]
+        try:
+            self.conn.add(dn, object_class=["top", "group"], attributes=attrs)
+        except LDAPException as e:
+            raise DirectoryError(f"Group creation failed: {e}") from e
+        return dn
+
+    def update_group(self, group_dn: str, name: str | None = None, description: str | None = None) -> str:
+        if not self.manageable_group(group_dn):
+            raise DirectoryError("This group cannot be changed from here (outside the groups OU, or administrative).")
+        dn = group_dn
+        try:
+            if description is not None:
+                change = [(MODIFY_REPLACE, [description[:1024]])] if description else [(MODIFY_REPLACE, [])]
+                self.conn.modify(dn, {"description": change})
+            if name is not None and name.strip() != group_cn(dn):
+                name = check_group_name(name)
+                self.conn.modify_dn(dn, f"CN={escape_rdn(name)}")
+                dn = f"CN={escape_rdn(name)},{dn.split(',', 1)[1]}"
+                self.conn.modify(dn, {"sAMAccountName": [(MODIFY_REPLACE, [name])]})
+        except LDAPException as e:
+            raise DirectoryError(f"Group update failed: {e}") from e
+        return dn
+
+    def delete_group(self, group_dn: str, force: bool = False) -> None:
+        if not self.manageable_group(group_dn):
+            raise DirectoryError("This group cannot be deleted from here (outside the groups OU, or administrative).")
+        try:
+            self.conn.delete(group_dn)
+        except LDAPException as e:
+            raise DirectoryError(f"Group deletion failed: {e}") from e
 
     def resolve_group(self, name_or_dn: str) -> str | None:
         v = name_or_dn.strip()

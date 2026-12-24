@@ -1,10 +1,10 @@
 """Seeds the lab domain so it looks like genexservices.com from the app's point of view.
 
 * OUs:    Genex / Users / {Dhaka, Chattogram} / Dhaka / {Finance, IT}, Disabled Users, Groups, Service Accounts
-* Groups: All Staff, Finance Team, IT Team, VPN Users, Dhaka Office, Chattogram Office
+* Groups: none. Create them in the app (Groups page); the service account may create and manage them.
 * svc-admgr: NOT a Domain Admin. It gets the same delegated rights as the production checklist:
     - OU=Users:  create/delete user AND inetOrgPerson objects + full control on user objects (incl. reset password)
-    - OU=Groups: write the member attribute of group objects
+    - OU=Groups: create/delete group objects and full control on them (members, description, rename)
 * Test users reproducing AD-Login-Result.csv, plus a locked and a disabled user.
 """
 
@@ -68,12 +68,9 @@ sd.dacl_add_ace(users_ou, f"(OA;CIIO;GA;;{USER_CLASS};{svc_sid})")
 # New accounts are created as inetOrgPerson (New-ADObject -Type inetOrgPerson), so the delegation must cover that class too.
 sd.dacl_add_ace(users_ou, f"(OA;CI;CCDC;{INETORG_CLASS};;{svc_sid})")
 sd.dacl_add_ace(users_ou, f"(OA;CIIO;GA;;{INETORG_CLASS};{svc_sid})")
-sd.dacl_add_ace(dn("OU=Groups,OU=Genex"), f"(OA;CIIO;RPWP;{MEMBER_ATTR};{GROUP_CLASS};{svc_sid})")
-
-# --- groups --------------------------------------------------------------------
-GROUPS = ["All Staff", "Finance Team", "IT Team", "VPN Users", "Dhaka Office", "Chattogram Office"]
-for g in GROUPS:
-    db.newgroup(g, groupou="OU=Groups,OU=Genex")
+groups_ou = dn("OU=Groups,OU=Genex")
+sd.dacl_add_ace(groups_ou, f"(OA;CI;CCDC;{GROUP_CLASS};;{svc_sid})")
+sd.dacl_add_ace(groups_ou, f"(OA;CIIO;GA;;{GROUP_CLASS};{svc_sid})")
 
 # --- test users ----------------------------------------------------------------
 OU_OF = {
@@ -113,7 +110,6 @@ for display, sam, first, last, ou, enabled, locked in USERS:
         db.enable_account(f"(sAMAccountName={sam})")
     else:
         db.disable_account(f"(sAMAccountName={sam})")
-    db.add_remove_group_members("All Staff", [sam], add_members_operation=True)
     if locked:
         filetime = int((time.time() + 11644473600) * 10_000_000)
         m = ldb.Message(ldb.Dn(db, user_dn))
@@ -123,4 +119,4 @@ for display, sam, first, last, ou, enabled, locked in USERS:
         except ldb.LdbError as e:
             print(f"Note: could not mark {sam} as locked ({e}); lock it with wrong passwords instead.")
 
-print(f"Seeded {len(OUS)} OUs, {len(GROUPS)} groups, svc-admgr and {len(USERS)} test users in {base}")
+print(f"Seeded {len(OUS)} OUs, svc-admgr and {len(USERS)} test users in {base}")

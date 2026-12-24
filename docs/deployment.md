@@ -125,7 +125,7 @@ docker compose logs --tail=50 backend                # migration output; backend
   that adds permissions, grant them under Admin → Roles. Permissions introduced so far and the roles that get them on
   a *new* install: `request.*` (workflow roles), `supervisor.*`, `password.reset.*`, `ad.validation.manage`,
   `domain.manage` (Admin), `sync.view` / `sync.manage`, `monitoring.view`, `report.view` / `report.export`,
-  `ad.group.manage` (IT Admin). Admin always has everything.
+  `ad.group.manage` (Admin). Admin always has everything.
 * **Rollback:** database migrations have no tested downgrade path. To roll back, check out the previous version and
   restore the backup taken before the upgrade (`deploy/restore.sh --live`). Anything written after that backup is lost.
 * Pin the MariaDB image (`mariadb:11.4` for example) in `docker-compose.yml` before going live: `latest` can jump a
