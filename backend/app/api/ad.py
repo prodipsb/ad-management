@@ -1,3 +1,5 @@
+import re
+
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 from sqlalchemy import select
@@ -9,7 +11,7 @@ from app.core.security import generate_password
 from app.db import get_db
 from app.models import PasswordResetLog, ProvisionRequest, AppUser, UserTemplate
 from app.services.ad import directory_for
-from app.services import supervision, workflow
+from app.services import mailer, supervision, workflow
 from app.services.ad.base import DirectoryError, dn_in_scope, group_cn
 from app.services.ad.naming import NameResolver, NamingRules
 from app.services.audit import audit
@@ -445,6 +447,52 @@ def unlock_user(guid: str, request: Request, domain_id: int | None = None, db: S
     return _user_action(guid, db, actor, request, "ad.user.unlock", lambda d: d.unlock(guid), domain_id)
 
 
+class UpdateUserIn(BaseModel):
+    """Only the fields that are sent are changed; an empty string clears an optional one."""
+    given_name: str | None = Field(None, max_length=64)
+    sn: str | None = Field(None, max_length=64)
+    display_name: str | None = Field(None, max_length=256)
+    mail: str | None = Field(None, max_length=256)
+    department: str | None = Field(None, max_length=64)
+    title: str | None = Field(None, max_length=128)
+    office: str | None = Field(None, max_length=128)
+    phone: str | None = Field(None, max_length=64)
+    mobile: str | None = Field(None, max_length=64)
+    company: str | None = Field(None, max_length=64)
+    employee_id: str | None = Field(None, max_length=16)
+    description: str | None = Field(None, max_length=1024)
+
+
+@router.patch("/users/{guid}")
+def update_user(guid: str, body: UpdateUserIn, request: Request, domain_id: int | None = None,
+                db: Session = Depends(get_db), actor: AppUser = Depends(require("ad.user.edit"))):
+    s = domain_for(db, actor, domain_id)
+    sent = {k: v.strip() for k, v in body.model_dump(exclude_unset=True).items() if v is not None}
+    if "display_name" in sent and not sent["display_name"]:
+        raise HTTPException(422, "Display name cannot be empty.")
+    if sent.get("mail") and not re.fullmatch(r"[^@\s,;<>]+@[^@\s,;<>]+\.[^@\s,;<>]+", sent["mail"]):
+        raise HTTPException(422, "Enter a valid e-mail address.")
+    try:
+        with directory_for(db, s) as d:
+            u = _load_in_scope(d, guid, actor)
+            changes = {k: v for k, v in sent.items() if v != getattr(u, k)}
+            for key, attr, label in (("display_name", "displayName", "Display name"), ("mail", "mail", "E-mail")):
+                new = changes.get(key)
+                if new and new.lower() != getattr(u, key).lower() and d.attr_exists(attr, new):
+                    raise HTTPException(409, f"{label} is already used by another account.")
+            if changes:
+                d.update_user(guid, changes)
+            updated = d.get_user(guid)
+    except DirectoryError as e:
+        audit(actor, "ad.user.update", "ad_user", guid, {"domain": s.name}, "failure", str(e), ip=client_ip(request))
+        raise _ad_error(e)
+    if changes:
+        audit(actor, "ad.user.update", "ad_user", u.dn,
+              {"sam": u.sam, "domain": s.name, "changes": {k: [getattr(u, k), v] for k, v in changes.items()}},
+              ip=client_ip(request))
+    return {"user": updated.to_dict() if updated else None, "changed": sorted(changes)}
+
+
 class ResetPasswordIn(BaseModel):
     password: str = ""
     must_change_password: bool = True
@@ -454,10 +502,36 @@ class ResetPasswordIn(BaseModel):
 def reset_password(guid: str, body: ResetPasswordIn, request: Request, domain_id: int | None = None,
                    db: Session = Depends(get_db),
                    actor: AppUser = Depends(require("ad.user.reset_password"))):
+    """Sets the password, returns it to the administrator once, and e-mails it to the account's own address."""
     password = body.password or generate_password()
+    target: dict = {}
 
     def do(d):
+        u = d.get_user(guid)
         d.reset_password(guid, password, body.must_change_password)
-        return {"password": None if body.password else password}
+        target.update(sam=u.sam, mail=u.mail.strip(), name=u.display_name)
+        return {"username": u.sam, "password": password}
 
-    return _user_action(guid, db, actor, request, "ad.user.reset_password", do, domain_id)
+    out = _user_action(guid, db, actor, request, "ad.user.reset_password", do, domain_id)
+    delivery = _mail_new_password(target, password, body.must_change_password)
+    audit(actor, "ad.user.reset_password.mail", "ad_user", target["sam"],
+          {"to": target["mail"], "status": delivery["status"]},
+          "success" if delivery["status"] == "sent" else "failure", delivery["error"], ip=client_ip(request))
+    return {**out, "mail": {"to": target["mail"], **delivery}}
+
+
+def _mail_new_password(target: dict, password: str, must_change: bool) -> dict:
+    """Never raises: the password is already changed, so the caller must still receive it."""
+    if not target["mail"]:
+        return {"status": "no_address", "error": ""}
+    if not mailer.enabled():
+        return {"status": "not_configured", "error": ""}
+    body = (f"Hello {target['name']},\n\nYour password has been reset.\n\n"
+            f"Username: {target['sam']}\nPassword: {password}\n\n"
+            + ("You must change it the next time you sign in.\n" if must_change else "")
+            + "Delete this message after signing in.\n")
+    try:
+        mailer.send(target["mail"], "Your new password", body)
+    except mailer.MailError as e:
+        return {"status": "failed", "error": str(e)}
+    return {"status": "sent", "error": ""}

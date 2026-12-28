@@ -30,3 +30,12 @@ body {
   background: var(--color-ink-50);
   color: var(--color-ink-900);
 }
+
+/* Saved passwords: browsers paint autofilled inputs with their own background, which only a shadow can cover. */
+input:-webkit-autofill,
+input:-webkit-autofill:hover,
+input:-webkit-autofill:focus {
+  -webkit-box-shadow: 0 0 0 1000px #fff inset;
+  -webkit-text-fill-color: var(--color-ink-900);
+  caret-color: var(--color-ink-900);
+}

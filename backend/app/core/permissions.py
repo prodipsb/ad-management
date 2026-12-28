@@ -7,6 +7,7 @@ PERMISSIONS: list[tuple[str, str, str]] = [
     ("ad.user.create", "AD users", "Create AD users one at a time"),
     ("ad.user.create_direct", "AD users",
      "Create accounts directly (single or bulk) without review and approval"),
+    ("ad.user.edit", "AD users", "Edit AD user details (name, e-mail, department, phone and so on)"),
     ("ad.user.enable_disable", "AD users", "Enable and disable AD accounts"),
     ("ad.user.reset_password", "AD users", "Reset AD user passwords"),
     ("ad.group.manage", "AD users", "Add and remove users to/from groups below the configured groups OU"),

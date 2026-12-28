@@ -2,27 +2,7 @@
 
 import { useQueryClient } from "@tanstack/react-query";
 import {
-  BellRing,
-  ClipboardCheck,
-  Server,
-  ClipboardList,
-  Globe,
-  Activity,
-  UsersRound,
-  FileBarChart,
-  RefreshCw,
-  UserCog,
-  FileSpreadsheet,
-  KeyRound,
-  LayoutDashboard,
-  LayoutTemplate,
-  LogOut,
-  Search,
-  Settings,
-  ShieldCheck,
-  SpellCheck,
-  UserPlus,
-  Users,
+  BellRing, ClipboardCheck, Server, ClipboardList, Globe, Activity, UsersRound, FileBarChart, RefreshCw, UserCog, FileSpreadsheet, KeyRound, LayoutDashboard, LayoutTemplate, LogOut, Search, Settings, ShieldCheck, SpellCheck, UserPlus, Users, Mail,
 } from "lucide-react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
@@ -39,6 +19,7 @@ const NAV: { section: string; items: NavItem[] }[] = [
   {
     section: "Active Directory",
     items: [
+      { href: "/name-check", label: "Name check", icon: SpellCheck, perms: ["ad.user.namecheck"] },
       { href: "/ad-users", label: "Find users", icon: Search, perms: ["ad.user.view"] },
       { href: "/groups", label: "Groups", icon: UsersRound, perms: ["ad.user.view"] },
       { href: "/ad-users/new", label: "Create user", icon: UserPlus, perms: ["ad.user.create_direct"] },
@@ -46,18 +27,17 @@ const NAV: { section: string; items: NavItem[] }[] = [
       { href: "/monitoring", label: "Monitoring", icon: Activity, perms: ["monitoring.view"] },
       { href: "/alerts", label: "Alerts", icon: BellRing, perms: ["alert.view"] },
       { href: "/reports", label: "Reports", icon: FileBarChart, perms: ["report.view"] },
-      { href: "/name-check", label: "Name check", icon: SpellCheck, perms: ["ad.user.namecheck"] },
       { href: "/imports", label: "Bulk import", icon: FileSpreadsheet, perms: ["ad.import.check", "ad.import.create", "ad.import.view_all"] },
     ],
   },
-  {
-    section: "Provisioning",
-    items: [
-      { href: "/requests", label: "Requests", icon: ClipboardCheck, perms: ["request.view"] },
-      { href: "/supervisors", label: "Supervisors", icon: UserCog, perms: ["supervisor.view", "supervisor.manage"] },
-      { href: "/password-reset", label: "Password reset", icon: KeyRound, perms: ["password.reset.assigned", "password.reset.monitoring"] },
-    ],
-  },
+  // {
+  //   section: "Provisioning",
+  //   items: [
+  //     { href: "/requests", label: "Requests", icon: ClipboardCheck, perms: ["request.view"] },
+  //     { href: "/supervisors", label: "Supervisors", icon: UserCog, perms: ["supervisor.view", "supervisor.manage"] },
+  //     { href: "/password-reset", label: "Password reset", icon: KeyRound, perms: ["password.reset.assigned", "password.reset.monitoring"] },
+  //   ],
+  // },
   {
     section: "Administration",
     items: [
@@ -65,9 +45,10 @@ const NAV: { section: string; items: NavItem[] }[] = [
       { href: "/admin/roles", label: "Roles & permissions", icon: ShieldCheck, perms: ["rbac.role.manage"] },
       { href: "/admin/templates", label: "User templates", icon: LayoutTemplate, perms: ["template.manage"] },
       { href: "/admin/domains", label: "Domains", icon: Globe, perms: ["domain.manage"] },
-      { href: "/admin/workers", label: "AD workers", icon: Server, perms: ["worker.manage"] },
+      // { href: "/admin/workers", label: "AD workers", icon: Server, perms: ["worker.manage"] },
       { href: "/admin/settings", label: "AD settings", icon: Settings, perms: ["settings.manage"] },
-      { href: "/admin/validation", label: "inetOrgPerson validation", icon: ShieldCheck, perms: ["ad.validation.manage"] },
+      // { href: "/admin/validation", label: "inetOrgPerson validation", icon: ShieldCheck, perms: ["ad.validation.manage"] },
+      { href: "/admin/mail", label: "Mail settings", icon: Mail, perms: ["settings.manage"] },
       { href: "/audit", label: "Audit log", icon: ClipboardList, perms: ["audit.view"] },
     ],
   },

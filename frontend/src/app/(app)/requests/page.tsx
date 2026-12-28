@@ -15,7 +15,8 @@ type UploadResult = { total: number; created: number; failed: number; rows: { ro
 
 export default function RequestsPage() {
   const qc = useQueryClient();
-  const [status, setStatus] = useState("");
+  // the dashboard links here with ?status=…
+  const [status, setStatus] = useState(() => (typeof window === "undefined" ? "" : new URLSearchParams(window.location.search).get("status") ?? ""));
   const [q, setQ] = useState("");
   const [page, setPage] = useState(1);
   const [creating, setCreating] = useState(false);

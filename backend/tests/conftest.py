@@ -48,7 +48,7 @@ class FakeAd:
     def get_user(self, guid):
         for u in self.users.values():
             if u["guid"] == guid:
-                return AdUser(guid=guid, sam=u["sam"], display_name=u["display"], dn=u["dn"], upn=u["upn"],
+                return AdUser(guid=guid, sam=u["sam"], display_name=u["display"], dn=u["dn"], upn=u["upn"], mail=u.get("mail", ""),
                               enabled=u["enabled"], groups=list(u["groups"]))
         return None
 

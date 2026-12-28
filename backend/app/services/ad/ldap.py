@@ -38,6 +38,7 @@ from app.services.ad.base import (
     dn_in_scope,
     group_cn,
     group_manageable,
+    EDITABLE_ATTRS,
 )
 
 USER_ATTRS = [
@@ -462,6 +463,14 @@ class LdapDirectory:
                 rolled = "ROLLBACK FAILED, remove the account manually"
             raise DirectoryError(f"Failed at step '{step}': {e}. {rolled}.") from e
         return dn
+
+    def update_user(self, guid: str, changes: dict[str, str]) -> None:
+        dn, _ = self._user_dn(guid)
+        mods = {EDITABLE_ATTRS[k]: [(MODIFY_REPLACE, [v] if v else [])] for k, v in changes.items()}
+        try:
+            self.conn.modify(dn, mods)  # one request, so AD applies all of it or none
+        except LDAPException as e:
+            raise DirectoryError(str(e)) from e
 
     def set_enabled(self, guid: str, enabled: bool) -> None:
         dn, uac = self._user_dn(guid)

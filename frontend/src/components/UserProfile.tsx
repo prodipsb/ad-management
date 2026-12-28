@@ -3,7 +3,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { X } from "lucide-react";
 import { useState } from "react";
-import { Alert, Badge, Button, Checkbox, Field, Input, Modal, SecretBox, Select, Spinner } from "./ui";
+import { Alert, Badge, Button, Checkbox, CopyButton, Field, Input, Modal, Select, Spinner } from "./ui";
 import { api, fmtDate } from "@/lib/api";
 import { Can } from "@/lib/auth";
 
@@ -83,21 +83,85 @@ function GroupEditor({ guid, groups, canManage }: { guid: string; groups: Group[
   );
 }
 
+type Credentials = {
+  username: string; password: string;
+  mail: { to: string; status: "sent" | "no_address" | "not_configured" | "failed"; error: string };
+};
+
+function CredentialsDialog({ c, onClose }: { c: Credentials; onClose: () => void }) {
+  return (
+    <Modal open title="Password reset" onClose={onClose} footer={<Button onClick={onClose}>Done</Button>}>
+      <div className="space-y-3">
+        {([["Username", c.username], ["Password", c.password]] as const).map(([label, value]) => (
+          <div key={label}>
+            <div className="mb-1 text-xs font-medium text-ink-500">{label}</div>
+            <div className="flex items-center gap-2 rounded-md bg-ink-50 px-3 py-1.5">
+              <code className="flex-1 break-all font-mono text-sm text-ink-900">{value}</code>
+              <CopyButton value={value} label={label.toLowerCase()} />
+            </div>
+          </div>
+        ))}
+        {c.mail.status === "sent" && <Alert tone="green">Username and password were e-mailed to {c.mail.to}.</Alert>}
+        {c.mail.status === "no_address" && <Alert tone="amber">User mail not set. Nothing was e-mailed.</Alert>}
+        {c.mail.status === "not_configured" && <Alert tone="amber">Mail is not configured (Admin → Mail settings). Nothing was e-mailed.</Alert>}
+        {c.mail.status === "failed" && <Alert>The e-mail to {c.mail.to} could not be sent. {c.mail.error}</Alert>}
+        <p className="text-xs text-ink-500">The password is not shown again after you close this window.</p>
+      </div>
+    </Modal>
+  );
+}
+
+const EDITABLE = [
+  ["given_name", "First name"], ["sn", "Last name"], ["display_name", "Display name"], ["mail", "Email"],
+  ["department", "Department"], ["title", "Title"], ["office", "Office"], ["phone", "Phone"], ["mobile", "Mobile"],
+  ["company", "Company"], ["employee_id", "Employee ID"], ["description", "Description"],
+] as const;
+
+function EditDialog({ user, onClose }: { user: AdUser; onClose: () => void }) {
+  const qc = useQueryClient();
+  const [form, setForm] = useState<Record<string, string>>(() => Object.fromEntries(EDITABLE.map(([k]) => [k, user[k] ?? ""])));
+  const save = useMutation({
+    mutationFn: () => api(`/ad/users/${user.guid}`, {
+      method: "PATCH",
+      body: Object.fromEntries(EDITABLE.filter(([k]) => form[k] !== (user[k] ?? "")).map(([k]) => [k, form[k]])),
+    }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["ad-profile", user.guid] });
+      qc.invalidateQueries({ queryKey: ["ad-search"] });
+      onClose();
+    },
+  });
+  return (
+    <Modal open title={`Edit ${user.sam}`} onClose={onClose}
+      footer={<><Button variant="secondary" onClick={onClose}>Cancel</Button><Button loading={save.isPending} onClick={() => save.mutate()}>Save</Button></>}>
+      <div className="grid gap-3 sm:grid-cols-2">
+        {EDITABLE.map(([k, label]) => (
+          <Field key={k} label={label} className={k === "description" ? "sm:col-span-2" : undefined}>
+            <Input type={k === "mail" ? "email" : "text"} value={form[k]} onChange={(e) => setForm({ ...form, [k]: e.target.value })} />
+          </Field>
+        ))}
+      </div>
+      {save.error && <div className="mt-3"><Alert>{(save.error as Error).message}</Alert></div>}
+    </Modal>
+  );
+}
+
 export default function UserProfile({ guid, onClose }: { guid: string; onClose: () => void }) {
   const qc = useQueryClient();
   const { data: p, isLoading, error } = useQuery({ queryKey: ["ad-profile", guid], queryFn: () => api<Profile>(`/ad/users/${guid}/profile`) });
-  const [secret, setSecret] = useState("");
+  const [credentials, setCredentials] = useState<Credentials | null>(null);
+  const [editing, setEditing] = useState(false);
   const [resetOpen, setResetOpen] = useState(false);
   const [newPw, setNewPw] = useState("");
   const [mustChange, setMustChange] = useState(true);
 
   const action = useMutation({
     mutationFn: ({ path, body }: { path: string; body?: unknown }) =>
-      api<{ user: AdUser; password?: string | null }>(`/ad/users/${guid}/${path}`, { method: "POST", body: body ?? {} }),
+      api<{ user: AdUser } & Partial<Credentials>>(`/ad/users/${guid}/${path}`, { method: "POST", body: body ?? {} }),
     onSuccess: (res) => {
       qc.invalidateQueries({ queryKey: ["ad-profile", guid] });
       qc.invalidateQueries({ queryKey: ["ad-search"] });
-      if (res.password) setSecret(res.password);
+      if (res.password && res.username && res.mail) setCredentials({ username: res.username, password: res.password, mail: res.mail });
       setResetOpen(false);
       setNewPw("");
     },
@@ -105,13 +169,16 @@ export default function UserProfile({ guid, onClose }: { guid: string; onClose: 
 
   const u = p?.user;
   return (
-    <Modal open title={u?.display_name || "User"} onClose={onClose} wide>
+    <Modal open title={u?.display_name || "User"} onClose={credentials || editing ? () => undefined : onClose} wide>
       {error ? <Alert>{(error as Error).message}</Alert> : isLoading || !u || !p ? <Spinner /> : (
         <div className="space-y-5">
           <div className="flex flex-wrap items-center gap-2">
             <UserState u={u} />
             <span className="text-xs text-ink-500">{p.domain}</span>
             <div className="ml-auto flex flex-wrap gap-2">
+              <Can perm="ad.user.edit">
+                <Button size="sm" variant="secondary" onClick={() => setEditing(true)}>Edit</Button>
+              </Can>
               <Can perm="ad.user.enable_disable">
                 <Button size="sm" variant="secondary" loading={action.isPending} onClick={() => action.mutate({ path: u.enabled ? "disable" : "enable" })}>
                   {u.enabled ? "Disable" : "Enable"}
@@ -126,7 +193,8 @@ export default function UserProfile({ guid, onClose }: { guid: string; onClose: 
             </div>
           </div>
           {action.error && <Alert>{(action.error as Error).message}</Alert>}
-          {secret && <SecretBox label={`New password for ${u.sam}`} value={secret} />}
+          {credentials && <CredentialsDialog c={credentials} onClose={() => setCredentials(null)} />}
+          {editing && <EditDialog user={u} onClose={() => setEditing(false)} />}
           {resetOpen && (
             <div className="space-y-3 rounded-md border border-ink-200 p-3">
               <Field label="New password" hint="Leave empty to generate a strong random password.">

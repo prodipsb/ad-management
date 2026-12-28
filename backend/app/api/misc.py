@@ -2,7 +2,7 @@
 
 import csv
 import io
-from datetime import datetime, timedelta
+from datetime import datetime
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import Response
@@ -10,14 +10,15 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from app.core.clock import utcnow
 from app.core.deps import client_ip, get_active_user, require, require_any, user_permissions
 from app.core.security import encrypt
 from app.db import get_db
-from app.core.domains import accessible_domains, domain_for
-from app.models import AdSettings, AppUser, AuditLog, ImportJob, UserTemplate
+from app.core.domains import domain_for
+from app.models import AdSettings, AppUser, AuditLog, MailSettings, UserTemplate
 from app.services.ad import load_ad_settings, open_directory
 from app.services.ad.base import DirectoryError
+from app.services import dashboard as dashboard_svc
+from app.services import mailer
 from app.services.audit import audit
 
 router = APIRouter(tags=["settings"])
@@ -249,35 +250,74 @@ def export_audit(actor: str | None = None, action: str | None = None, result: st
 
 # ------------------------------------------------------------------ dashboard
 @router.get("/dashboard")
-def dashboard(domain_id: int | None = None, db: Session = Depends(get_db),
+def dashboard(domain_id: int | None = None, days: int = Query(30, ge=7, le=90), db: Session = Depends(get_db),
               user: AppUser = Depends(get_active_user)):
     s = domain_for(db, user, domain_id)
-    since = utcnow() - timedelta(days=30)
-    perms = user_permissions(user)
-    created = db.scalar(select(func.count()).select_from(AuditLog).where(
-        AuditLog.action == "ad.user.create", AuditLog.result == "success", AuditLog.created_at >= since))
-    failed = db.scalar(select(func.count()).select_from(AuditLog).where(
-        AuditLog.result == "failure", AuditLog.action.like("ad.%"), AuditLog.created_at >= since))
-    jobs_q = select(ImportJob).where(ImportJob.domain_id == s.id).order_by(ImportJob.id.desc()).limit(8)
-    if "ad.import.view_all" not in perms:
-        jobs_q = jobs_q.where(ImportJob.uploaded_by == user.id)
-    imports_30d = db.scalar(select(func.count()).select_from(ImportJob).where(
-        ImportJob.created_at >= since, ImportJob.domain_id == s.id))
-    out = {
-        "domain": {"id": s.id, "name": s.name},
-        "ad_mode": s.mode,
-        "users_created_30d": created,
-        "ad_failures_30d": failed,
-        "imports_30d": imports_30d,
-        "app_users": db.scalar(select(func.count()).select_from(AppUser)) if "rbac.user.manage" in perms else None,
-        "recent_jobs": [
-            {"id": j.id, "file_name": j.file_name, "mode": j.mode, "status": j.status, "total": j.total,
-             "created_count": j.created_count, "created_at": j.created_at, "uploaded_by": j.uploaded_by_name}
-            for j in db.scalars(jobs_q)
-        ],
-        "recent_activity": None,
-    }
-    if "audit.view" in perms:
-        out["recent_activity"] = [_audit_out(a) for a in
-                                  db.scalars(select(AuditLog).order_by(AuditLog.id.desc()).limit(10))]
+    out = {"domain": {"id": s.id, "name": s.name}, "ad_mode": s.mode, "recent_activity": None,
+           **dashboard_svc.build(db, s, user, days)}
+    if "audit.view" in user_permissions(user):
+        out["recent_activity"] = [_audit_out(a) for a in db.scalars(
+            select(AuditLog).where(AuditLog.domain_id == s.id).order_by(AuditLog.id.desc()).limit(8))]
     return out
+
+
+# ------------------------------------------------------------------ mail (SMTP) settings
+class MailSettingsIn(BaseModel):
+    host: str = Field("", max_length=255)  # empty = use the SMTP_* environment variables
+    port: int = Field(587, ge=1, le=65535)
+    tls_mode: str = Field("starttls", pattern="^(starttls|ssl)$")
+    username: str = Field("", max_length=255)
+    password: str | None = Field(None, max_length=512)  # None/"" = keep current
+    sender: str = Field("", max_length=255)
+
+
+class MailTestIn(BaseModel):
+    to: str = Field(min_length=3, max_length=255, pattern=r"^[^@\s,;<>]+@[^@\s,;<>]+$")
+
+
+def _mail_out() -> dict:
+    c = mailer.config()
+    return {"host": c.host, "port": c.port, "tls_mode": c.tls_mode, "username": c.username, "sender": c.sender,
+            "has_password": bool(c.password), "source": c.source, "configured": bool(c.host and c.sender)}
+
+
+@router.get("/settings/mail")
+def get_mail_settings(user: AppUser = Depends(require("settings.manage"))):
+    return _mail_out()
+
+
+@router.put("/settings/mail")
+def put_mail_settings(body: MailSettingsIn, request: Request, db: Session = Depends(get_db),
+                      actor: AppUser = Depends(require("settings.manage"))):
+    host, sender = body.host.strip(), body.sender.strip()
+    if host and not sender:
+        raise HTTPException(422, "Enter the sender address.")
+    row = db.scalar(select(MailSettings)) or MailSettings()
+    # A stored password must not be sent to a server it was not entered for.
+    if row.password_enc and not body.password and body.username.strip() \
+            and (host, body.port) != (row.host, row.port):
+        raise HTTPException(422, "Enter the password again when changing the server or port.")
+    row.host, row.port, row.tls_mode, row.sender = host, body.port, body.tls_mode, sender
+    row.username = body.username.strip()
+    if body.password:
+        row.password_enc = encrypt(body.password)
+    if not row.username or not host:
+        row.password_enc = None
+    db.add(row)
+    db.commit()
+    audit(actor, "settings.mail.update", "settings", "mail",
+          {"host": host, "port": body.port, "sender": sender, "password_changed": bool(body.password)},
+          ip=client_ip(request))
+    return _mail_out()
+
+
+@router.post("/settings/mail/test")
+def test_mail_settings(body: MailTestIn, request: Request, actor: AppUser = Depends(require("settings.manage"))):
+    try:
+        mailer.send(body.to, "AD User Manager test e-mail", "Your mail settings work.\n")
+        ok, message = True, f"Test e-mail sent to {body.to}."
+    except mailer.MailError as e:
+        ok, message = False, str(e)
+    audit(actor, "settings.mail.test", "settings", body.to, result="success" if ok else "failure",
+          ip=client_ip(request))
+    return {"ok": ok, "message": message}

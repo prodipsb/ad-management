@@ -310,6 +310,17 @@ class MockDirectory:
             "upn": m.upn, "groups": list(m.groups or []),
         }
 
+    def update_user(self, guid: str, changes: dict[str, str]) -> None:
+        m = self._get(guid)
+        attributes = dict(m.attributes or {})
+        for key, value in changes.items():
+            if key in ("given_name", "sn", "display_name", "mail"):
+                setattr(m, key, value)
+            else:
+                attributes[key] = value
+        m.attributes = attributes
+        self.db.commit()
+
     def set_enabled(self, guid: str, enabled: bool) -> None:
         m = self._get(guid)
         m.enabled = enabled

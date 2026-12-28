@@ -545,3 +545,18 @@ class Alert(Base):
     handled_by: Mapped[str] = mapped_column(String(64), default="", server_default="")
     handled_at: Mapped[datetime | None] = mapped_column(DateTime)
     note: Mapped[str] = mapped_column(String(500), default="", server_default="")
+
+
+class MailSettings(Base):
+    """One row, edited under Admin > Mail settings. Without it the SMTP_* environment variables apply."""
+
+    __tablename__ = "mail_settings"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    host: Mapped[str] = mapped_column(String(255), default="")
+    port: Mapped[int] = mapped_column(Integer, default=587)
+    tls_mode: Mapped[str] = mapped_column(String(16), default="starttls")  # starttls | ssl
+    username: Mapped[str] = mapped_column(String(255), default="")
+    password_enc: Mapped[str | None] = mapped_column(Text)
+    sender: Mapped[str] = mapped_column(String(255), default="")
+    updated_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now(), onupdate=func.now())

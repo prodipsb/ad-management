@@ -67,6 +67,10 @@ class WorkerDirectory:
         self._created[u.sam.lower()] = (u, res)
         return res["dn"]
 
+    def update_user(self, guid: str, changes: dict[str, str]) -> None:
+        # The PowerShell worker has no such operation yet; never fall through to the LDAP reader for a write.
+        raise DirectoryError("Editing users is not supported for domains that write through an AD worker.")
+
     def set_enabled(self, guid: str, enabled: bool) -> None:
         self._run("set_enabled", {"guid": guid, "enabled": bool(enabled)})
 

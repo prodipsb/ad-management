@@ -90,7 +90,7 @@ sets.
    blocked until you confirm it. Repeat for every domain.
 4. Give people access: Admin → App users → roles **and** domains. Grant new permissions to existing roles (see
    "Upgrading").
-5. Set `SMTP_*` in `.env` (there is no UI for it) for temporary-password delivery, then `docker compose up -d backend worker`.
+5. Set up e-mail under Admin → **Mail settings** and send a test (saved there, it overrides `SMTP_*` in `.env`).
    Password reset refuses to run without it.
 6. Directory sync page: switch **Sync automatically** on for each domain.
 7. After upgrading an existing install, run `python -m app.seed --grant-default-permissions` in the backend container (dry run) and review it; add `--apply` to grant missing default permissions to the built-in roles.
