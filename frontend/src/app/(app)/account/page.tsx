@@ -21,6 +21,7 @@ function Account() {
     mutationFn: () => api<Me>("/auth/change-password", { body: { current_password: pw.current_password, new_password: pw.new_password } }),
     onSuccess: (res) => {
       qc.setQueryData(["me"], res);
+      qc.resetQueries({ queryKey: ["domains"] }); // refused while the password change was pending
       setPw({ current_password: "", new_password: "", confirm: "" });
       if (forced) router.replace("/dashboard");
     },
