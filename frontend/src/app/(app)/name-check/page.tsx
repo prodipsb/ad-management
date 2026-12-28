@@ -36,7 +36,7 @@ export default function NameCheckPage() {
 
   return (
     <>
-      <PageHeader title="Name check" subtitle="Checks the display name and logon name against AD and suggests the next free number." />
+      <PageHeader title="Name check" subtitle="Checks the display name and username against AD and suggests the next free number." />
       <div className="grid gap-6 lg:grid-cols-[360px_1fr]">
         <Card title="Person">
           <div className="space-y-4">
@@ -57,7 +57,7 @@ export default function NameCheckPage() {
                 <Badge tone={statusTone(r.Status)}>{r.Status}</Badge>
               </div>
               <Row label="Display name" requested={r.DisplayName} exists={r.DisplayNameExists} suggested={r.SuggestedDisplayName} />
-              <Row label="Logon name" requested={r.RequestedLogin} exists={r.LogOnExists} suggested={r.SuggestedLogin} />
+              <Row label="Username" requested={r.RequestedLogin} exists={r.LogOnExists} suggested={r.SuggestedLogin} />
               {data.messages.length > 0 && r.Status === "Invalid Input" && <Alert>{data.messages.join(" ")}</Alert>}
               <ExistingMatches matches={data.existingMatches} />
               {(r.Status === "Available" || r.Status === "Suggested") && (

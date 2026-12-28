@@ -164,9 +164,9 @@ class NameResolver:
 
         base = base_username(first, last, self.r.max_len)
         if not base:
-            return res, ["Cannot build a logon name: the name has no letters A-Z or digits."]
+            return res, ["Cannot build a username: the name has no letters A-Z or digits."]
         if self.r.enforce_min_len and len(base) < self.r.min_len:
-            return res, [f"Logon name '{base}' is shorter than {self.r.min_len} characters."]
+            return res, [f"Username '{base}' is shorter than {self.r.min_len} characters."]
 
         display_exists = self.display_exists_in_ad(display)
         res["DisplayNameExists"] = "Yes" if display_exists else "No"
@@ -187,7 +187,7 @@ class NameResolver:
         suggested_login = self.unique_login(base)
         if suggested_login is None:
             res["Status"] = STATUS_NO_LOGON
-            return res, messages + ["No free logon name up to the maximum suffix."]
+            return res, messages + ["No free username up to the maximum suffix."]
 
         if reserve:
             self.reserved_display.add(suggested_display.lower())
@@ -198,7 +198,7 @@ class NameResolver:
             res["Status"] = STATUS_AVAILABLE
         else:
             res["Status"] = STATUS_SUGGESTED
-            messages.append(f"Logon already exists; suggested '{suggested_login}'.")
+            messages.append(f"Username already exists; suggested '{suggested_login}'.")
         return res, messages
 
 

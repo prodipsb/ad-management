@@ -15,7 +15,7 @@ from app.core.domains import accessible_domains, can_use_domain, domain_for
 from app.db import get_db
 from app.models import AppUser, ProvisionRequest, RequestDecision, SuggestionVersion
 from app.services import imports as imp
-from app.services import provision_flow, secret_store, workflow
+from app.services import provision_flow, secret_store, supervision, workflow
 from app.services.ad import directory_for, load_ad_settings
 from app.services.ad.base import DirectoryError, dn_in_scope, validate_inspection
 from app.services.ad.naming import NameResolver, NamingRules
@@ -149,6 +149,7 @@ def create_request(body: RequestIn, request: Request, domain_id: int | None = No
     ou = body.ou_dn.strip() or s.default_ou
     _check_scope(user, ou)
     try:
+        sup = supervision.find_eligible(db, s.id, body.supervisor_username)
         with directory_for(db, s) as d:
             resolver = NameResolver(d, NamingRules.from_settings(s))
             _open_reservations(db, resolver, s.id)
@@ -156,7 +157,7 @@ def create_request(body: RequestIn, request: Request, domain_id: int | None = No
         req = workflow.create_request(
             db, user, domain_id=s.id, first_name=body.first_name, last_name=body.last_name, display_name=display, sam=sam, upn=upn,
             ou_dn=ou, team=body.team, department=body.department, employee_type=body.employee_type,
-            supervisor_username=body.supervisor_username, groups=body.groups)
+            supervisor_username=sup.username if sup else "", groups=body.groups)
         db.commit()
     except DirectoryError as e:
         raise _ad(e)
@@ -192,13 +193,14 @@ async def upload_requests(request: Request, file: UploadFile = File(...), domain
                     seen.add(key)
                     ou = row.get("OU", "").strip() or s.default_ou
                     _check_scope(user, ou)
+                    sup = supervision.find_eligible(db, s.id, row.get("Supervisor", ""))
                     display, sam, upn = _suggest(resolver, s, first, last, row.get("DisplayName", ""))
                     groups = [g.strip() for g in row.get("Groups", "").replace(";", ",").split(",") if g.strip()]
                     with db.begin_nested():
                         req = workflow.create_request(
                             db, user, domain_id=s.id, first_name=first, last_name=last, display_name=display, sam=sam, upn=upn,
                             ou_dn=ou, team=row.get("Team", ""), department=row.get("Department", ""),
-                            employee_type=row.get("EmployeeType", ""), supervisor_username=row.get("Supervisor", ""),
+                            employee_type=row.get("EmployeeType", ""), supervisor_username=sup.username if sup else "",
                             groups=groups, batch_ref=batch)
                     results.append({"row": i, "ok": True, "request_id": req.id, "sam": sam, "display_name": display})
                 except (workflow.WorkflowError, HTTPException) as e:

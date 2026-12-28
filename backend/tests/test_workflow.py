@@ -213,7 +213,7 @@ def test_create_failure_then_retry_succeeds(db, ad, settings_row, people):
     to_approved(db, people, r)
     ad.fail_create = "password rejected"
     out = run(db, ad, settings_row, people, r)
-    assert out.status == workflow.FAILED and "password rejected" in out.last_error
+    assert out.status == workflow.FAILED and "password rules" in out.last_error
     ad.fail_create = None
     out = run(db, ad, settings_row, people, r)
     assert out.status == workflow.PROVISIONED and out.attempts == 2 and ad.create_calls == 2

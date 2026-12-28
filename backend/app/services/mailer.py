@@ -38,4 +38,4 @@ def send(to: str, subject: str, body: str) -> None:
             server.send_message(msg)
     except (smtplib.SMTPException, OSError, ssl.SSLError) as e:
         # Only the exception class: server replies can echo message content.
-        raise MailError(f"SMTP delivery failed ({e.__class__.__name__}).") from e
+        raise MailError(f"The e-mail could not be sent. Check the SMTP settings. ({e.__class__.__name__})") from e

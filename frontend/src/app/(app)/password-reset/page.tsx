@@ -32,7 +32,7 @@ export default function PasswordResetPage() {
       {supervisor && (
         <Card title="Your employees" className="mb-4">
           {emps.isLoading ? <Spinner /> : !emps.data?.length ? <Empty>No employees are assigned to you.</Empty> : (
-            <Table><thead><tr><th className={th}>Employee</th><th className={th}>Logon</th><th className={th}></th></tr></thead>
+            <Table><thead><tr><th className={th}>Employee</th><th className={th}>Username</th><th className={th}></th></tr></thead>
               <tbody>{emps.data.map((e) => <tr key={e.employee_sam}><td className={td}>{e.employee_name}</td><td className={td}><code className="text-xs">{e.employee_sam}</code></td>
                 <td className={td + " text-right"}><Button size="sm" variant="secondary" onClick={() => setTarget({ sam: e.employee_sam, scope: "supervisor" })}>Reset password</Button></td></tr>)}</tbody></Table>
           )}

@@ -5,6 +5,7 @@ import { CheckCircle2, Loader2 } from "lucide-react";
 import { useSearchParams } from "next/navigation";
 import { Suspense, useEffect, useMemo, useState, type FormEvent } from "react";
 import { ExistingMatches, useNameCheck } from "@/components/NameCheck";
+import { SupervisorSelect } from "@/components/SupervisorSelect";
 import { Alert, Badge, Button, Card, Checkbox, Field, Input, PageHeader, SecretBox, Select } from "@/components/ui";
 import { ApiError, api } from "@/lib/api";
 
@@ -15,7 +16,7 @@ type Created = { dn: string; sam: string; upn: string; display_name: string; pas
 
 const EMPTY = {
   first_name: "", last_name: "", display_name: "", sam: "", ou_dn: "", email: "", department: "", title: "",
-  office: "", phone: "", mobile: "", company: "", employee_id: "", description: "", password: "",
+  office: "", phone: "", mobile: "", company: "", employee_id: "", description: "", password: "", supervisor_username: "",
 };
 
 function CreateUserForm() {
@@ -85,7 +86,7 @@ function CreateUserForm() {
             <CheckCircle2 className="h-5 w-5" /> <span className="font-medium">{created.display_name}</span>
           </div>
           <dl className="mb-4 grid grid-cols-[140px_1fr] gap-y-2 text-sm">
-            <dt className="text-ink-500">Logon name</dt><dd><code>{created.sam}</code></dd>
+            <dt className="text-ink-500">Username</dt><dd><code>{created.sam}</code></dd>
             <dt className="text-ink-500">UPN</dt><dd>{created.upn}</dd>
             <dt className="text-ink-500">Location</dt><dd className="break-all">{created.dn}</dd>
             <dt className="text-ink-500">At first logon</dt><dd>{created.must_change_password ? "Must change password" : "Keeps this password"}</dd>
@@ -134,7 +135,7 @@ function CreateUserForm() {
                 <Input value={f.display_name} onChange={(e) => { setDisplayTouched(true); set("display_name")(e); }} required />
               </Field>
               <Field
-                label="Logon name"
+                label="Username"
                 hint={suggestedLogin ? <>Leave empty to use <b>{suggestedLogin}</b>{r?.LogOnExists === "Yes" && ` (${r.RequestedLogin} is taken)`}.</> : "Generated from the name."}
               >
                 <Input value={f.sam} onChange={set("sam")} placeholder={suggestedLogin} maxLength={20} />
@@ -162,6 +163,7 @@ function CreateUserForm() {
                   ))}
                 </Select>
               </Field>
+              <SupervisorSelect className="sm:col-span-2" value={f.supervisor_username} onChange={(v) => setF((s) => ({ ...s, supervisor_username: v }))} />
               <Field label="Department"><Input value={f.department} onChange={set("department")} /></Field>
               <Field label="Title"><Input value={f.title} onChange={set("title")} /></Field>
               <Field label="Office"><Input value={f.office} onChange={set("office")} /></Field>
@@ -183,7 +185,7 @@ function CreateUserForm() {
                 <div className="flex justify-between"><span className="text-ink-500">Status</span>
                   <Badge tone={r.Status === "Available" ? "green" : r.Status === "Suggested" ? "amber" : "red"}>{r.Status}</Badge></div>
                 <div className="flex justify-between gap-2"><span className="text-ink-500">Display name</span><span className="text-right">{r.SuggestedDisplayName || "—"}</span></div>
-                <div className="flex justify-between gap-2"><span className="text-ink-500">Logon</span><code className="text-right">{f.sam || r.SuggestedLogin || "—"}</code></div>
+                <div className="flex justify-between gap-2"><span className="text-ink-500">Username</span><code className="text-right">{f.sam || r.SuggestedLogin || "—"}</code></div>
                 {r.Status === "Invalid Input" && <Alert>{check.data?.messages.join(" ")}</Alert>}
               </div>
             )}

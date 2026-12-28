@@ -1,10 +1,25 @@
+import logging
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from typing import Protocol
 
+from app.services.ad.errors import friendly
+
+log = logging.getLogger(__name__)
+
 
 class DirectoryError(Exception):
-    """Any failure talking to the directory. Callers must fail closed on this."""
+    """Any failure talking to the directory. Callers must fail closed on this.
+
+    str() is the readable message; `raw` is the original text for diagnosis.
+    """
+
+    def __init__(self, raw: str = ""):
+        self.raw = str(raw)
+        message = friendly(self.raw)
+        if message != self.raw:
+            log.warning("Directory error: %s", self.raw)
+        super().__init__(message)
 
 
 @dataclass

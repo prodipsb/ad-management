@@ -20,7 +20,7 @@ type Row = {
   messages: string[]; excluded: boolean; create_status: string | null; create_message: string | null; ad_dn: string | null;
 };
 
-const EDIT_FIELDS = ["FirstName", "LastName", "DisplayName", "OU", "Email", "Department", "Title", "Office", "Phone", "Mobile", "Company", "EmployeeID", "Description", "Groups", "Template"];
+const EDIT_FIELDS = ["FirstName", "LastName", "DisplayName", "OU", "Email", "Department", "Title", "Office", "Phone", "Mobile", "Company", "EmployeeID", "Description", "Groups", "Supervisor", "Template"];
 
 function Changed({ from, to }: { from?: string; to?: string }) {
   if (!to) return <span className="text-ink-400">—</span>;
@@ -119,7 +119,7 @@ export default function ImportJobPage() {
             <a href={`/api/v1/imports/${id}/result?format=csv`}><Button variant="secondary" size="sm"><Download className="h-3.5 w-3.5" /> Result CSV</Button></a>
             <a href={`/api/v1/imports/${id}/result?format=xlsx`}><Button variant="secondary" size="sm"><Download className="h-3.5 w-3.5" /> Excel</Button></a>
             {editable && <Button variant="secondary" size="sm" loading={act.isPending && act.variables === "revalidate"} onClick={() => act.mutate("revalidate")}><RefreshCw className="h-3.5 w-3.5" /> Check again</Button>}
-            {isCreate && j.status === "validated" && can("ad.import.create") && (
+            {isCreate && j.status === "validated" && can("ad.import.create") && can("ad.user.create_direct") && (
               <Button size="sm" disabled={!!pending || j.eligible === 0} onClick={() => setConfirmOpen(true)}>Create {j.eligible} users…</Button>
             )}
             {j.has_passwords && me?.username === j.uploaded_by && (
@@ -150,7 +150,7 @@ export default function ImportJobPage() {
             <thead>
               <tr>
                 <th className={th}>#</th><th className={th}>State</th><th className={th}>Name</th>
-                <th className={th}>Suggested display name</th><th className={th}>Requested logon</th><th className={th}>Suggested logon</th>
+                <th className={th}>Suggested display name</th><th className={th}>Requested username</th><th className={th}>Suggested username</th>
                 <th className={th}>Status</th><th className={th}>Notes</th>
                 {isCreate && <th className={th}>Result</th>}
                 {editable && <th className={th}></th>}
@@ -216,7 +216,7 @@ export default function ImportJobPage() {
           <Button loading={act.isPending} onClick={() => act.mutate("execute")}>Create {j.eligible} users</Button>
         </>}>
         <div className="space-y-2 text-sm text-ink-700">
-          <p><b>{j.eligible}</b> accounts will be created using the suggested display names and logon names.</p>
+          <p><b>{j.eligible}</b> accounts will be created using the suggested display names and usernames.</p>
           <p>Rows with errors or marked excluded are skipped. Every name is checked again just before it is created.</p>
           <p>Generated passwords can be downloaded <b>once</b> after the run (kept for 24 hours).</p>
         </div>

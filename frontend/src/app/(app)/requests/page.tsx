@@ -4,6 +4,8 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Plus, Upload } from "lucide-react";
 import Link from "next/link";
 import { useRef, useState } from "react";
+import { TemplateButton } from "@/components/TemplateButton";
+import { SupervisorSelect } from "@/components/SupervisorSelect";
 import { Alert, Badge, Button, Card, Empty, Field, Input, Modal, PageHeader, Select, Spinner, Table, td, th } from "@/components/ui";
 import { api, fmtDate } from "@/lib/api";
 import { Can } from "@/lib/auth";
@@ -35,7 +37,8 @@ export default function RequestsPage() {
   return (
     <>
       <PageHeader title="Provisioning requests" subtitle="Upload → SOC review → confirmation → approval → IT provisioning."
-        actions={<Can perm="request.create"><div className="flex gap-2">
+        actions={<Can perm="request.create"><div className="flex flex-wrap gap-2">
+          <TemplateButton mode="request" />
           <input ref={file} type="file" accept=".csv,.xlsx" hidden onChange={(e) => { const f = e.target.files?.[0]; if (f) upload.mutate(f); e.target.value = ""; }} />
           <Button variant="secondary" loading={upload.isPending} onClick={() => file.current?.click()}><Upload className="h-4 w-4" /> Upload CSV / Excel</Button>
           <Button onClick={() => setCreating(true)}><Plus className="h-4 w-4" /> New request</Button>
@@ -50,7 +53,7 @@ export default function RequestsPage() {
       )}
       <Card className="mb-4">
         <div className="grid gap-3 sm:grid-cols-3">
-          <Field label="Search"><Input value={q} onChange={(e) => { setPage(1); setQ(e.target.value); }} placeholder="name or logon" /></Field>
+          <Field label="Search"><Input value={q} onChange={(e) => { setPage(1); setQ(e.target.value); }} placeholder="name or username" /></Field>
           <Field label="Status">
             <Select value={status} onChange={(e) => { setPage(1); setStatus(e.target.value); }}>
               <option value="">All</option>
@@ -113,8 +116,8 @@ function NewRequest({ open, onClose }: { open: boolean; onClose: () => void }) {
         <Field label="Team"><Input {...set("team")} /></Field>
         <Field label="Department"><Input {...set("department")} /></Field>
         <Field label="Employee type"><Input {...set("employee_type")} /></Field>
-        <Field label="Supervisor (username)"><Input {...set("supervisor_username")} /></Field>
-        <div className="sm:col-span-2 text-xs text-ink-500">Display name, logon name and UPN are suggested automatically and checked against AD and open requests.</div>
+        <SupervisorSelect value={f.supervisor_username} onChange={(v) => setF({ ...f, supervisor_username: v })} />
+        <div className="sm:col-span-2 text-xs text-ink-500">Display name, username and UPN are suggested automatically and checked against AD and open requests.</div>
         {error && <div className="sm:col-span-2"><Alert>{error}</Alert></div>}
       </form>
     </Modal>

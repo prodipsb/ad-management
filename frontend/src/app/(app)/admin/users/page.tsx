@@ -112,7 +112,7 @@ export default function AppUsersPage() {
               <Field label="Sign-in with">
                 <Select value={form.auth_source} onChange={(e) => setForm({ ...form, auth_source: e.target.value })}>
                   <option value="local">Local password</option>
-                  <option value="ad">AD password (username = AD logon name)</option>
+                  <option value="ad">AD password (same username as in AD)</option>
                 </Select>
               </Field>
               {form.auth_source === "local" && (

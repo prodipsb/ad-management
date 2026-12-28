@@ -41,7 +41,7 @@ const NAV: { section: string; items: NavItem[] }[] = [
     items: [
       { href: "/ad-users", label: "Find users", icon: Search, perms: ["ad.user.view"] },
       { href: "/groups", label: "Groups", icon: UsersRound, perms: ["ad.user.view"] },
-      { href: "/ad-users/new", label: "Create user", icon: UserPlus, perms: ["ad.user.create"] },
+      { href: "/ad-users/new", label: "Create user", icon: UserPlus, perms: ["ad.user.create_direct"] },
       { href: "/sync", label: "Directory sync", icon: RefreshCw, perms: ["sync.view"] },
       { href: "/monitoring", label: "Monitoring", icon: Activity, perms: ["monitoring.view"] },
       { href: "/alerts", label: "Alerts", icon: BellRing, perms: ["alert.view"] },

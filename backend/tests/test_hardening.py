@@ -98,3 +98,19 @@ def test_grant_default_permissions_is_additive_and_dry_by_default(db):
     assert {p.code for p in db.get(Role, role.id).permissions} >= {"alert.view", "alert.manage"}
     assert db.get(Role, custom.id).permissions == []                    # custom roles are never touched
     assert grant_default_permissions(db, dry_run=False) == []           # idempotent
+
+
+def test_only_the_direct_permission_may_skip_approval(client, db):
+    requester = make_user(db, "req", ["ad.import.create", "ad.import.check", "ad.user.create"])
+    admin = make_user(db, "adm", ["ad.import.create", "ad.import.check", "ad.user.create", "ad.user.create_direct"])
+    body = {"first_name": "A", "last_name": "B", "display_name": "A B"}
+    upload = {"data": {"mode": "create"}, "files": {"file": ("a.csv", b"x\n1\n", "text/csv")}}
+
+    app.dependency_overrides[get_current_user] = lambda: requester
+    assert client.post("/api/v1/ad/users", json=body).status_code == 403
+    assert client.post("/api/v1/imports", **upload).status_code == 409
+
+    app.dependency_overrides[get_current_user] = lambda: admin
+    r = client.post("/api/v1/imports", **upload)
+    assert r.status_code == 400 and "column" in r.json()["detail"]  # permitted; only the file is wrong
+

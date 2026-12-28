@@ -52,6 +52,7 @@ export default function RequestDetail() {
         subtitle={<><Badge tone={STATUS[s]?.tone}>{STATUS[s]?.label || s}</Badge> <span className="ml-2 text-ink-500">current version v{ver}{r.approved_version ? `, approved v${r.approved_version}` : ""}</span></>} />
       {error && <div className="mb-4"><Alert>{error}</Alert></div>}
       {notes.length > 0 && <div className="mb-4"><Alert tone={notes[0].startsWith("Available") ? "green" : "amber"}>{notes.join(" ")}</Alert></div>}
+      {r.last_error && s === "provisioned" && <div className="mb-4"><Alert tone="amber">{r.last_error}</Alert></div>}
       {r.last_error && s === "failed" && <div className="mb-4"><Alert>Last error: {r.last_error}</Alert></div>}
 
       <div className="grid gap-4 lg:grid-cols-3">
@@ -63,6 +64,7 @@ export default function RequestDetail() {
             <div><dt className="text-xs uppercase text-ink-500">Target OU</dt><dd className="break-all"><code className="text-xs">{v.ou_dn}</code></dd></div>
             <div><dt className="text-xs uppercase text-ink-500">Team / department</dt><dd>{r.team || "—"} / {r.department || "—"}</dd></div>
             <div><dt className="text-xs uppercase text-ink-500">Groups</dt><dd>{r.groups?.join(", ") || "—"}</dd></div>
+            <div><dt className="text-xs uppercase text-ink-500">Supervisor</dt><dd>{r.supervisor_username || "—"}</dd></div>
             {v.comment && <div className="sm:col-span-2"><dt className="text-xs uppercase text-ink-500">SOC comment</dt><dd>{v.comment}</dd></div>}
           </dl>
           <div className="mt-4 flex flex-wrap gap-2 border-t border-ink-100 pt-4">
@@ -105,7 +107,7 @@ export default function RequestDetail() {
 
       <Card title="Version history (immutable)" className="mt-4">
         <Table>
-          <thead><tr><th className={th}>v</th><th className={th}>Display name</th><th className={th}>Logon</th><th className={th}>UPN</th><th className={th}>By</th><th className={th}>Comment</th></tr></thead>
+          <thead><tr><th className={th}>v</th><th className={th}>Display name</th><th className={th}>Username</th><th className={th}>UPN</th><th className={th}>By</th><th className={th}>Comment</th></tr></thead>
           <tbody>{[...r.versions].reverse().map((x) => (
             <tr key={x.version_no}><td className={td}>{x.version_no}</td><td className={td}>{x.display_name}</td><td className={td}><code className="text-xs">{x.sam}</code></td>
               <td className={td + " text-xs"}>{x.upn}</td><td className={td}>{x.created_by}<div className="text-xs text-ink-400">{fmtDate(x.created_at)}</div></td><td className={td}>{x.comment}</td></tr>

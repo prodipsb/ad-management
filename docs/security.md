@@ -139,3 +139,9 @@ and the people who can use it are the assets that matter. Statements below descr
   in `docs/ad-validation/` must be completed against the real domain before the first production write.
 
 Report security issues to the system owner; do not open public tickets containing credentials or log extracts.
+
+## Direct creation without approval
+
+The permission `ad.user.create_direct` (Admin only by default) lets a user create accounts, one at a time or by bulk
+import, without SOC review and approval. Everyone else uses Requests. `ALLOW_DIRECT_BULK_CREATE=true` still opens bulk
+import to anyone with `ad.import.create` and should stay `false`.

@@ -9,7 +9,7 @@ from app.core.security import generate_password
 from app.db import get_db
 from app.models import PasswordResetLog, ProvisionRequest, AppUser, UserTemplate
 from app.services.ad import directory_for
-from app.services import supervision
+from app.services import supervision, workflow
 from app.services.ad.base import DirectoryError, dn_in_scope, group_cn
 from app.services.ad.naming import NameResolver, NamingRules
 from app.services.audit import audit
@@ -143,7 +143,7 @@ def create_group(body: GroupCreate, request: Request, domain_id: int | None = No
     except DirectoryError as e:
         audit(actor, "ad.group.create", "ad_group", body.name, {"domain": s.name}, "failure", str(e),
               ip=client_ip(request), domain_id=s.id)
-        code = 409 if "already exists" in str(e) else 422 if "name" in str(e).lower() else 502
+        code = 409 if "already exists" in str(e) else 422 if "name" in e.raw.lower() else 502
         raise HTTPException(code, str(e) if code != 502 else f"Active Directory: {e}")
     audit(actor, "ad.group.create", "ad_group", dn, {"domain": s.name, "scope": body.scope, "category": body.category},
           ip=client_ip(request), domain_id=s.id)
@@ -229,15 +229,22 @@ class CreateUserIn(BaseModel):
     groups: list[str] = []
     password: str = ""
     must_change_password: bool | None = None
+    supervisor_username: str = Field("", max_length=64)
 
 
 @router.post("/users")
 def create_user(body: CreateUserIn, request: Request, domain_id: int | None = None,
                 db: Session = Depends(get_db), actor: AppUser = Depends(require("ad.user.create"))):
+    if "ad.user.create_direct" not in user_permissions(actor):
+        raise HTTPException(403, "You cannot create accounts directly. Submit it under Requests for approval.")
     s = domain_for(db, actor, domain_id)
     template = db.get(UserTemplate, body.template_id) if body.template_id else None
     if body.template_id and not template:
         raise HTTPException(400, "Template not found.")
+    try:  # checked before the account is created
+        supervision.find_eligible(db, s.id, body.supervisor_username)
+    except workflow.WorkflowError as e:
+        raise HTTPException(e.status, e.message)
     try:
         with directory_for(db, s) as d:
             resolver = NameResolver(d, NamingRules.from_settings(s))
@@ -252,7 +259,7 @@ def create_user(body: CreateUserIn, request: Request, domain_id: int | None = No
             if conflicts:
                 raise HTTPException(409, {"message": "Name already in use.", "suggestions": conflicts, "check": check})
             if not sam:
-                raise HTTPException(400, {"message": "Cannot build a logon name.", "check": check})
+                raise HTTPException(400, {"message": "Cannot build a username.", "check": check})
 
             password = body.password or generate_password()
             inp = ProvisionInput(
@@ -266,12 +273,21 @@ def create_user(body: CreateUserIn, request: Request, domain_id: int | None = No
             if errors:
                 raise HTTPException(400, {"message": "Cannot create user.", "errors": errors})
             dn = d.create_user(new_user)
+            created = d.find_by_sam(new_user.sam) if body.supervisor_username.strip() else None
     except DirectoryError as e:
         audit(actor, "ad.user.create", "ad_user", body.display_name, {"sam": body.sam}, "failure", str(e),
               ip=client_ip(request))
         raise _ad_error(e)
     audit(actor, "ad.user.create", "ad_user", dn, {"sam": new_user.sam, "groups": new_user.group_dns, "domain": s.name},
           ip=client_ip(request))
+    if body.supervisor_username.strip():
+        warning = supervision.link_new_account(
+            db, actor, domain_id=s.id, username=body.supervisor_username, employee_sam=new_user.sam,
+            employee_name=new_user.display_name, employee_guid=created.guid if created else None)
+        audit(actor, "supervisor.assign", "user", new_user.sam, {"supervisor": body.supervisor_username},
+              "failure" if warning else "success", warning or "", ip=client_ip(request))
+        if warning:
+            warnings.append(warning)
     return {
         "dn": dn,
         "sam": new_user.sam,

@@ -67,7 +67,7 @@ export default function LoginPage() {
         <div>
           <h1 className="text-3xl font-semibold leading-tight">Create and look after Active Directory accounts.</h1>
           <p className="mt-3 max-w-sm text-sm text-brand-200">
-            Unique display names and logons, bulk imports from CSV or Excel, and a full audit trail.
+            Unique display names and usernames, bulk imports from CSV or Excel, and a full audit trail.
           </p>
         </div>
         <div className="text-xs text-brand-300">Every action is logged.</div>

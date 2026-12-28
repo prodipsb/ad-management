@@ -41,11 +41,11 @@ def list_supervisors(domain_id: int | None = None, db: Session = Depends(get_db)
 
 
 @router.get("/candidates")
-def candidates(db: Session = Depends(get_db), _=Depends(require("supervisor.manage"))):
-    """Active application users whose role lets them act as a supervisor (reset passwords of assigned staff)."""
-    users = db.scalars(select(AppUser).where(AppUser.is_active.is_(True)).order_by(AppUser.username)).all()
-    return [{"id": u.id, "username": u.username, "full_name": u.full_name} for u in users
-            if "password.reset.assigned" in user_permissions(u)]
+def candidates(domain_id: int | None = None, db: Session = Depends(get_db),
+               user: AppUser = Depends(require_any("supervisor.manage", "request.create", "ad.user.create"))):
+    """The users who can be chosen as a supervisor in this domain."""
+    s = domain_for(db, user, domain_id)
+    return [{"id": u.id, "username": u.username, "full_name": u.full_name} for u in supervision.eligible(db, s.id)]
 
 
 @router.get("/by-supervisor/{supervisor_id}")
@@ -94,6 +94,8 @@ def assign(body: AssignIn, request: Request, domain_id: int | None = None, db: S
            user: AppUser = Depends(require("supervisor.manage"))):
     name = guid = ""
     s = domain_for(db, user, domain_id)
+    if body.supervisor_id not in {u.id for u in supervision.eligible(db, s.id)}:
+        raise HTTPException(422, "This user cannot be a supervisor in this domain.")
     try:
         with directory_for(db, s) as d:
             emp = d.find_by_sam(body.employee_sam.strip())

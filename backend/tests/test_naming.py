@@ -101,7 +101,7 @@ def test_invalid_inputs():
     r = resolver()
     assert r.check("", "Mondal", "X")[0]["Status"] == "Invalid Input"
     res, msgs = r.check("পাপড়ি", "মণ্ডল", "পাপড়ি মণ্ডল")
-    assert res["Status"] == "Invalid Input" and "logon" in msgs[0].lower()
+    assert res["Status"] == "Invalid Input" and "username" in msgs[0].lower()
 
 
 def test_min_length_enforced_only_when_enabled():

@@ -6,7 +6,7 @@ from sqlalchemy.orm import Session
 
 from app.core.security import generate_password
 from app.models import AdSettings, ProvisionRequest, SuggestionVersion
-from app.services import secret_store, workflow
+from app.services import secret_store, supervision, workflow
 from app.services.ad.base import Directory, DirectoryError, NewUser, parent_dn, validate_inspection
 from app.services.audit import audit
 
@@ -75,6 +75,7 @@ def provision(db: Session, d: Directory, s: AdSettings, actor, request_id: int, 
             dn = d.create_user(NewUser(
                 ou_dn=v.ou_dn, cn=v.display_name, sam=v.sam, upn=v.upn, display_name=v.display_name,
                 given_name=given, sn=sn, password=password, must_change_password=True,
+                mail=f"{v.sam}@{s.mail_domain}" if s.mail_domain else "",
                 department=req.department, group_dns=group_dns, object_class=s.object_class,
                 description=f"Request #{req.id}",
             ))
@@ -102,7 +103,6 @@ def provision(db: Session, d: Directory, s: AdSettings, actor, request_id: int, 
         db.commit()
         audit(actor, "request.provision", "request", target,
               {"version": v.version_no, "dn": info["dn"], "guid": info["guid"]}, "success", ip=ip)
-        return req
     except Exception as e:
         db.rollback()
         req = db.get(ProvisionRequest, request_id)
@@ -113,3 +113,14 @@ def provision(db: Session, d: Directory, s: AdSettings, actor, request_id: int, 
         audit(actor, "request.provision", "request", target, {}, "failure", msg, ip=ip)
         return req
 
+    # Outside the try above: a supervisor problem must never mark a created account as failed.
+    if req.supervisor_username:
+        warning = supervision.link_new_account(
+            db, actor, domain_id=req.domain_id, username=req.supervisor_username, employee_sam=v.sam,
+            employee_name=v.display_name, employee_guid=info["guid"])
+        if warning:
+            req.last_error = warning
+            db.commit()
+        audit(actor, "supervisor.assign", "user", v.sam, {"supervisor": req.supervisor_username, "request": req.id},
+              "failure" if warning else "success", warning or "", ip=ip)
+    return req

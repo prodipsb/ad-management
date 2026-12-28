@@ -66,7 +66,10 @@ export default function SettingsPage() {
             <Field label="Service account password" className="sm:col-span-2" hint={s.has_bind_password ? "A password is stored (encrypted). Leave empty to keep it." : "No password stored yet."}>
               <Input type="password" value={pw} onChange={(e) => setPw(e.target.value)} autoComplete="new-password" />
             </Field>
-            <Field label="UPN suffix"><Input {...txt("upn_suffix")} /></Field>
+            <Field label="UPN suffix" hint="UPN = username@this"><Input {...txt("upn_suffix")} placeholder="example.com" /></Field>
+            <Field label="Email domain" className="sm:col-span-2" hint="Email = username@this, unless one is entered. Empty = no automatic email.">
+              <Input {...txt("mail_domain")} placeholder="example.com" />
+            </Field>
             <Field label="Default OU for new users" className="sm:col-span-2"><Input {...txt("default_ou")} /></Field>
             <Field label="Groups OU" className="sm:col-span-2" hint="Only groups below this OU can be listed and assigned. Keeps built-in groups such as Domain Admins out of reach. Empty = whole domain.">
               <Input {...txt("groups_ou")} placeholder="OU=Groups,DC=example,DC=com" />
@@ -76,7 +79,7 @@ export default function SettingsPage() {
         <Card title="Naming rules">
           <p className="mb-4 text-sm text-ink-500">Same rules as users_suggest_script_Version-02.ps1. Login = prefix + firstname+lastname, or initial+lastname when too long, then a number if taken.</p>
           <div className="grid gap-4 sm:grid-cols-2">
-            <Field label="Logon prefix"><Input {...txt("login_prefix")} /></Field>
+            <Field label="Username prefix"><Input {...txt("login_prefix")} /></Field>
             <Field label="Max username length (after prefix)" hint={`Prefix + this must be ≤ 20 (now ${s.login_prefix.length + s.username_max_len}).`}><Input {...num("username_max_len")} /></Field>
             <Field label="Min username length"><Input {...num("username_min_len")} /></Field>
             <div className="flex items-end pb-2"><Checkbox label="Reject shorter usernames" checked={s.enforce_min_len} onChange={(v) => set("enforce_min_len", v)} /></div>
@@ -88,7 +91,7 @@ export default function SettingsPage() {
             </Field>
             <div />
             <Field label="Highest display name number"><Input {...num("display_max_suffix")} /></Field>
-            <Field label="Highest logon number"><Input {...num("login_max_suffix")} /></Field>
+            <Field label="Highest username number"><Input {...num("login_max_suffix")} /></Field>
           </div>
         </Card>
       </div>

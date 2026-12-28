@@ -39,7 +39,7 @@ export default function SupervisorsPage() {
       {manage && (
         <Card title="Assign or reassign an employee" className="mb-4">
           <form className="grid gap-3 sm:grid-cols-4" onSubmit={(e) => { e.preventDefault(); assign.mutate(); }}>
-            <Field label="Employee logon (sAMAccountName)"><Input value={form.employee_sam} onChange={(e) => setForm({ ...form, employee_sam: e.target.value })} maxLength={20} required /></Field>
+            <Field label="Employee username (sAMAccountName)"><Input value={form.employee_sam} onChange={(e) => setForm({ ...form, employee_sam: e.target.value })} maxLength={20} required /></Field>
             <Field label="Supervisor"><Select value={form.supervisor_id} onChange={(e) => setForm({ ...form, supervisor_id: e.target.value })} required>
               <option value="">Select…</option>{cands.data?.map((c) => <option key={c.id} value={c.id}>{c.username}</option>)}</Select></Field>
             <Field label="Note"><Input value={form.note} onChange={(e) => setForm({ ...form, note: e.target.value })} maxLength={255} /></Field>
@@ -55,7 +55,7 @@ export default function SupervisorsPage() {
               <option value="">Select…</option>{sups.data?.map((s) => <option key={s.supervisor_id} value={s.supervisor_id}>{s.supervisor} ({s.employees})</option>)}</Select></Field>
           )}
           {!target ? <Empty>Pick a supervisor.</Empty> : list.isLoading ? <Spinner /> : !list.data?.length ? <Empty>No employees assigned.</Empty> : (
-            <Table><thead><tr><th className={th}>Employee</th><th className={th}>Logon</th><th className={th}>Since</th></tr></thead>
+            <Table><thead><tr><th className={th}>Employee</th><th className={th}>Username</th><th className={th}>Since</th></tr></thead>
               <tbody>{list.data.map((r) => <tr key={r.id}><td className={td}>{r.employee_name}</td><td className={td}><code className="text-xs">{r.employee_sam}</code></td><td className={td + " text-ink-500"}>{fmtDate(r.effective_from)}</td></tr>)}</tbody></Table>
           )}
         </Card>

@@ -69,12 +69,16 @@ def _get_job(db: Session, job_id: int, user: AppUser) -> ImportJob:
     return j
 
 
-DIRECT_CREATE_OFF = ("Direct bulk creation is switched off because it skips SOC review and Production approval. "
-                     "Upload the file under Requests instead (or set ALLOW_DIRECT_BULK_CREATE=true to re-enable it).")
+DIRECT_CREATE_OFF = ("You cannot create accounts directly, because that skips review and approval. "
+                     "Upload the file under Requests instead.")
+
+
+def _may_create_directly(user: AppUser) -> bool:
+    return svc.may_create_directly(user)
 
 
 def _require_mode_permission(user: AppUser, mode: str) -> None:
-    if mode == "create" and not settings.allow_direct_bulk_create:
+    if mode == "create" and not _may_create_directly(user):
         raise HTTPException(409, DIRECT_CREATE_OFF)
     needed = "ad.import.create" if mode == "create" else "ad.import.check"
     if needed not in user_permissions(user):
@@ -82,9 +86,9 @@ def _require_mode_permission(user: AppUser, mode: str) -> None:
 
 
 @router.get("/template")
-def download_template(mode: str = Query("check", pattern="^(check|create)$"),
+def download_template(mode: str = Query("check", pattern="^(check|create|request)$"),
                       format: str = Query("csv", pattern="^(csv|xlsx)$"),
-                      _=Depends(require_any("ad.import.check", "ad.import.create"))):
+                      _=Depends(require_any("ad.import.check", "ad.import.create", "request.create"))):
     content, name, media = svc.template_file(mode, format)
     return Response(content, media_type=media, headers={"Content-Disposition": f'attachment; filename="{name}"'})
 
@@ -207,7 +211,7 @@ async def revalidate(job_id: int, request: Request, db: Session = Depends(get_db
 @router.post("/{job_id}/execute")
 async def execute(job_id: int, request: Request, db: Session = Depends(get_db),
                   user: AppUser = Depends(require_any("ad.import.create"))):
-    if not settings.allow_direct_bulk_create:
+    if not _may_create_directly(user):
         raise HTTPException(409, DIRECT_CREATE_OFF)
     j = await run_in_threadpool(_get_job, db, job_id, user)
     if j.mode != "create":

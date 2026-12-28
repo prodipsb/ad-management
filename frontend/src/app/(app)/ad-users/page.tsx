@@ -24,7 +24,7 @@ export default function AdUsersPage() {
 
   return (
     <>
-      <PageHeader title="Find users" subtitle="Search Active Directory by display name, logon name, email or employee ID." />
+      <PageHeader title="Find users" subtitle="Search Active Directory by display name, username, email or employee ID." />
       <Card>
         <form onSubmit={submit} className="mb-4 flex gap-2">
           <Input value={q} onChange={(e) => setQ(e.target.value)} placeholder="e.g. Hossain, genex.papri, E10023" autoFocus />
@@ -37,7 +37,7 @@ export default function AdUsersPage() {
           <Table>
             <thead>
               <tr>
-                <th className={th}>Display name</th><th className={th}>Logon</th><th className={th}>Department</th>
+                <th className={th}>Display name</th><th className={th}>Username</th><th className={th}>Department</th>
                 <th className={th}>OU</th><th className={th}>State</th>
               </tr>
             </thead>

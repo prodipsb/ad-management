@@ -1,10 +1,11 @@
 "use client";
 
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { Download, Upload } from "lucide-react";
+import { Upload } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useRef, useState, type FormEvent } from "react";
+import { TemplateButton } from "@/components/TemplateButton";
 import { Alert, Button, Card, Empty, PageHeader, Spinner, Table, cx, td, th } from "@/components/ui";
 import { api, fmtDate } from "@/lib/api";
 import { useCan } from "@/lib/auth";
@@ -19,7 +20,7 @@ export default function ImportsPage() {
   const can = useCan();
   const router = useRouter();
   const canCheck = can("ad.import.check");
-  const canCreate = can("ad.import.create");
+  const canCreate = can("ad.import.create") && can("ad.user.create_direct");
   const [mode, setMode] = useState<"check" | "create">(canCheck ? "check" : "create");
   const [file, setFile] = useState<File | null>(null);
   const input = useRef<HTMLInputElement>(null);
@@ -48,13 +49,18 @@ export default function ImportsPage() {
   return (
     <>
       <PageHeader title="Bulk import" subtitle="Upload a CSV or Excel file. Nothing is written to AD until you confirm." />
+      {!canCreate && (
+        <div className="mb-4"><Alert tone="amber">
+          Creating accounts needs approval. To create users, upload your file under <Link className="font-semibold underline" href="/requests">Requests</Link>.
+        </Alert></div>
+      )}
       {(canCheck || canCreate) && (
         <Card title="New import" className="mb-6">
           <form onSubmit={submit} className="grid gap-5 lg:grid-cols-[1fr_1fr]">
             <div className="space-y-3">
               <div className="text-xs font-medium uppercase tracking-wide text-ink-500">Mode</div>
               {([
-                ["check", "Check only", "Same result as the PowerShell script: suggested display names and logons, saved as AD-Login-Result.csv.", canCheck],
+                ["check", "Check only", "Same result as the PowerShell script: suggested display names and usernames, saved as AD-Login-Result.csv.", canCheck],
                 ["create", "Check + create", "Checks first, shows a preview you can fix, then creates the accounts when you confirm.", canCreate],
               ] as const).map(([value, title, desc, allowed]) =>
                 allowed ? (
@@ -78,13 +84,8 @@ export default function ImportsPage() {
               <input ref={input} type="file" accept=".csv,.xlsx" className="hidden" onChange={(e) => setFile(e.target.files?.[0] || null)} />
               <div className="flex flex-wrap items-center gap-3 text-xs text-ink-500">
                 Required columns: <code>FirstName</code>, <code>LastName</code>, <code>DisplayName</code>.
-                <a className="inline-flex items-center gap-1 text-brand-700 hover:underline" href={`/api/v1/imports/template?mode=${mode}&format=csv`}>
-                  <Download className="h-3 w-3" /> CSV template
-                </a>
-                <a className="inline-flex items-center gap-1 text-brand-700 hover:underline" href={`/api/v1/imports/template?mode=${mode}&format=xlsx`}>
-                  <Download className="h-3 w-3" /> Excel template
-                </a>
               </div>
+              <TemplateButton mode={mode} />
               {upload.error && <Alert>{(upload.error as Error).message}</Alert>}
               <Button type="submit" disabled={!file} loading={upload.isPending}>Upload and check</Button>
             </div>

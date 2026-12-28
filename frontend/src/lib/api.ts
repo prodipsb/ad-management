@@ -2,26 +2,55 @@ export class ApiError extends Error {
   status: number;
   detail: unknown;
   constructor(status: number, detail: unknown) {
-    super(errorText(detail) || `Request failed (${status})`);
+    super(errorText(status, detail));
     this.status = status;
     this.detail = detail;
   }
 }
 
-function errorText(detail: unknown): string {
-  if (!detail) return "";
-  if (typeof detail === "string") return detail;
-  if (Array.isArray(detail)) {
-    // FastAPI validation errors
-    return detail
-      .map((d: { loc?: unknown[]; msg?: string }) => `${(d.loc || []).slice(1).join(".")}: ${d.msg}`)
-      .join("; ");
-  }
-  if (typeof detail === "object") {
+const UNAVAILABLE = "The server is not responding. Wait a minute and try again.";
+const BY_STATUS: Record<number, string> = {
+  401: "Your session has ended. Sign in again.",
+  403: "You do not have permission to do this.",
+  404: "The item was not found. It may have been removed; reload the page.",
+  409: "This conflicts with a recent change. Reload the page and try again.",
+  413: "The file is too large.",
+  422: "Some values are not valid. Check the form and try again.",
+  429: "Too many attempts. Wait a few minutes and try again.",
+  502: UNAVAILABLE,
+  503: UNAVAILABLE,
+  504: "The server took too long to answer. Check whether the change was made before trying again.",
+};
+// Default wording of the web framework, which tells the user nothing.
+const GENERIC = new Set(["Not Found", "Forbidden", "Unauthorized", "Method Not Allowed", "Internal Server Error", "password_change_required"]);
+
+type Invalid = { loc?: unknown[]; msg?: string };
+
+/** "body.first_name: String should have at least 1 character" -> "First name must not be empty." */
+function invalidField(d: Invalid): string {
+  const field = String((d.loc || []).filter((x) => typeof x === "string" && x !== "body" && x !== "query").pop() || "value")
+    .replace(/_(id|dn)$/, "").replace(/_/g, " ");
+  const name = field.charAt(0).toUpperCase() + field.slice(1);
+  const msg = d.msg || "";
+  let m: RegExpMatchArray | null;
+  if (/field required|at least 1 character/i.test(msg)) return `${name} must not be empty.`;
+  if ((m = msg.match(/at least (\d+) characters?/i))) return `${name} needs at least ${m[1]} characters.`;
+  if ((m = msg.match(/at most (\d+) characters?/i))) return `${name} can have at most ${m[1]} characters.`;
+  if (/match pattern/i.test(msg)) return `${name} contains characters that are not allowed.`;
+  if (/email/i.test(msg)) return `${name} is not a valid e-mail address.`;
+  return `${name} is not valid.`;
+}
+
+function errorText(status: number, detail: unknown): string {
+  const fallback = BY_STATUS[status] || `Something went wrong on the server. Try again, or tell your administrator (error ${status}).`;
+  if (Array.isArray(detail)) return detail.map(invalidField).join(" ") || fallback;
+  if (detail && typeof detail === "object") {
     const o = detail as { message?: string; errors?: string[] };
-    return [o.message, ...(o.errors || [])].filter(Boolean).join(" ");
+    return [o.message, ...(o.errors || [])].filter(Boolean).join(" ") || fallback;
   }
-  return String(detail);
+  // HTML error pages from the web server, stack traces and framework defaults are not shown.
+  if (typeof detail !== "string" || !detail || GENERIC.has(detail) || detail.trimStart().startsWith("<")) return fallback;
+  return detail;
 }
 
 function csrfToken(): string {
@@ -73,7 +102,12 @@ export async function api<T = unknown>(path: string, opts: Options = {}): Promis
     headers["Content-Type"] = "application/json";
     body = JSON.stringify(opts.body);
   }
-  const res = await fetch(`/api/v1${withDomain(path)}`, { method, headers, body, credentials: "same-origin" });
+  let res: Response;
+  try {
+    res = await fetch(`/api/v1${withDomain(path)}`, { method, headers, body, credentials: "same-origin" });
+  } catch {
+    throw new ApiError(0, "Cannot reach the server. Check your network connection and try again.");
+  }
 
   if (res.status === 401 && opts.retry !== false && !path.startsWith("/auth/login")) {
     if (await refreshSession()) return api<T>(path, { ...opts, retry: false });

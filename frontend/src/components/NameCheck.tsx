@@ -57,7 +57,7 @@ export function ExistingMatches({ matches }: { matches: CheckResult["existingMat
       </div>
       <Table>
         <thead>
-          <tr><th className={th}>Display name</th><th className={th}>Logon</th><th className={th}>OU</th><th className={th}>State</th></tr>
+          <tr><th className={th}>Display name</th><th className={th}>Username</th><th className={th}>OU</th><th className={th}>State</th></tr>
         </thead>
         <tbody>
           {matches.map((m) => (

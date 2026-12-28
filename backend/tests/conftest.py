@@ -79,8 +79,8 @@ class FakeAd:
         return [u["sam"] for u in self.users.values() if u["sam"].lower().startswith(prefix.lower())]
 
     def attr_exists(self, attr, value):
-        key = {"sAMAccountName": "sam", "userPrincipalName": "upn", "displayName": "display"}[attr]
-        return any(u[key].lower() == value.lower() for u in self.users.values())
+        key = {"sAMAccountName": "sam", "userPrincipalName": "upn", "displayName": "display", "mail": "mail"}[attr]
+        return any(u.get(key, "").lower() == value.lower() for u in self.users.values())
 
     def ou_exists(self, dn):
         return dn.lower() == self.OU.lower()

@@ -9,20 +9,23 @@ from datetime import datetime
 
 import pandas as pd
 from openpyxl import Workbook
+from openpyxl.styles import Font
 from sqlalchemy import select
 
 from app.core.clock import utcnow
 from app.core.config import settings
-from app.core.deps import user_ou_scopes
+from app.core.deps import user_ou_scopes, user_permissions
 from app.core.redis import get_redis
 from app.core.security import decrypt, encrypt, generate_password
 from app.db import SessionLocal
 from app.models import AppUser, ImportJob, ImportRow, UserTemplate
+from app.services import supervision
 from app.services.ad import load_ad_settings, open_directory
 from app.services.ad.base import DirectoryError
 from app.services.ad.naming import RESULT_COLUMNS, NameResolver, NamingRules, row_state
 from app.services.audit import audit
 from app.services.provisioning import ProvisionInput, plan_user
+from app.services.workflow import WorkflowError
 
 log = logging.getLogger(__name__)
 
@@ -39,6 +42,7 @@ CREATE_COLUMNS = [
     "EmployeeID",
     "Description",
     "Groups",
+    "Supervisor",
     "Template",
     "Password",
 ]
@@ -208,6 +212,11 @@ def validate_job(job_id: int) -> None:
                                 state = "error"
                             else:
                                 seen[v] = r.row_no
+                    try:
+                        supervision.find_eligible(db, job.domain_id, raw.get("Supervisor", ""))
+                    except WorkflowError as e:
+                        messages.append(e.message)
+                        state = "error"
                     inp = _input_from_raw(raw, result["SuggestedDisplayName"], result["SuggestedLogin"], templates)
                     new_user, errors, warnings = plan_user(d, s, inp, scopes, check_names=False)
                     messages += errors + warnings
@@ -233,18 +242,24 @@ def validate_job(job_id: int) -> None:
         db.rollback()
         job = db.get(ImportJob, job_id)
         job.status = "failed"
-        job.message = f"Active Directory error, check stopped (nothing was assumed free): {e}"
+        job.message = f"The check could not be completed, so nothing was created. {e}"
     except Exception as e:
         log.exception("validate_job %s failed", job_id)
         db.rollback()
         job = db.get(ImportJob, job_id)
         job.status = "failed"
-        job.message = f"Unexpected error: {e}"
+        log.exception("Import job %s failed", job_id)
+        job.message = "Something went wrong on the server. Try again, or ask your administrator to check the log."
     finally:
         if job:
             job.finished_at = utcnow()
             db.commit()
         db.close()
+
+
+def may_create_directly(user: AppUser | None) -> bool:
+    """Whether this person may create accounts without the request and approval workflow."""
+    return settings.allow_direct_bulk_create or bool(user and "ad.user.create_direct" in user_permissions(user))
 
 
 def execute_job(job_id: int) -> None:
@@ -254,12 +269,12 @@ def execute_job(job_id: int) -> None:
         job = db.get(ImportJob, job_id)
         if not job or job.mode != "create":
             return
-        if not settings.allow_direct_bulk_create:  # re-checked here: a job queued before the switch must not run
+        user = db.get(AppUser, job.uploaded_by) if job.uploaded_by else None
+        if not may_create_directly(user):  # re-checked here: the permission may have been removed since queuing
             job.status = "failed"
-            job.message = "Direct bulk creation is switched off."
+            job.message = "You are not allowed to create accounts directly. Upload the file under Requests."
             db.commit()
             return
-        user = db.get(AppUser, job.uploaded_by) if job.uploaded_by else None
         scopes = user_ou_scopes(user) if user else []
         job.status = "executing"
         job.started_at = utcnow()
@@ -306,6 +321,17 @@ def execute_job(job_id: int) -> None:
                         r.create_status, r.create_message = "failed", str(e)
                         job.failed_count += 1
                         audit(user, "ad.user.create", "ad_user", new_user.sam, {"import_job": job_id}, "failure", str(e), domain_id=job.domain_id)
+                db.commit()  # the account is recorded before the supervisor step, which may roll back
+                if r.create_status == "created" and raw.get("Supervisor"):
+                    try:
+                        account = d.find_by_sam(new_user.sam)
+                    except DirectoryError:
+                        account = None
+                    warning = supervision.link_new_account(
+                        db, user, domain_id=job.domain_id, username=raw["Supervisor"], employee_sam=new_user.sam,
+                        employee_name=new_user.display_name, employee_guid=account.guid if account else None)
+                    if warning:
+                        r.create_message = warning
                 job.processed += 1
                 db.commit()
         finally:
@@ -326,7 +352,8 @@ def execute_job(job_id: int) -> None:
         db.rollback()
         job = db.get(ImportJob, job_id)
         job.status = "failed"
-        job.message = f"Unexpected error: {e}"
+        log.exception("Import job %s failed", job_id)
+        job.message = "Something went wrong on the server. Try again, or ask your administrator to check the log."
     finally:
         if job:
             job.finished_at = utcnow()
@@ -400,19 +427,29 @@ def to_xlsx(cols: list[str], rows: list[list[str]], title: str = "Result") -> by
 
 
 def template_file(mode: str, fmt: str) -> tuple[bytes, str, str]:
-    cols = list(REQUIRED) + (CREATE_COLUMNS if mode == "create" else [])
-    sample = {
-        "FirstName": "Papri",
-        "LastName": "Mondal",
-        "DisplayName": "Papri Mondal",
-        "Department": "Finance",
-        "Title": "Officer",
-        "EmployeeID": "E10023",
-        "Groups": "All Staff;Finance Team",
-    }
-    rows = [[sample.get(c, "") for c in cols]]
-    name = f"ad-import-template-{mode}"
+    """An empty file with only the column names. `request` is the layout for Requests > Upload."""
+    if mode == "request":
+        cols, name = list(dict.fromkeys([*WORKFLOW_REQUIRED, *WORKFLOW_COLUMNS])), "ad-request-template"
+    else:
+        cols = list(REQUIRED) + (["OU", "Groups", "Supervisor"] if mode == "create" else [])
+        name = f"ad-import-template-{mode}"
     if fmt == "xlsx":
-        return (to_xlsx(cols, rows, "Users"), f"{name}.xlsx",
+        return (_empty_xlsx(cols), f"{name}.xlsx",
                 "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
-    return to_csv(cols, rows), f"{name}.csv", "text/csv"
+    return to_csv(cols, []), f"{name}.csv", "text/csv"
+
+
+def _empty_xlsx(cols: list[str]) -> bytes:
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Users"
+    ws.append(cols)
+    ws.freeze_panes = "A2"
+    for cell in ws[1]:
+        cell.font = Font(bold=True)
+        dim = ws.column_dimensions[cell.column_letter]
+        dim.width = max(len(cell.value) + 4, 18)
+        dim.number_format = "@"  # text, so Excel keeps leading zeros in phone numbers and IDs
+    buf = io.BytesIO()
+    wb.save(buf)
+    return buf.getvalue()

@@ -141,7 +141,7 @@ export default function UserProfile({ guid, onClose }: { guid: string; onClose: 
           )}
           <dl className="grid grid-cols-[150px_1fr] gap-x-4 gap-y-2 text-sm">
             {[
-              ["Logon name", u.sam], ["UPN", u.upn], ["Email", u.mail], ["First / last name", `${u.given_name} ${u.sn}`],
+              ["Username", u.sam], ["UPN", u.upn], ["Email", u.mail], ["First / last name", `${u.given_name} ${u.sn}`],
               ["Department", u.department], ["Title", u.title], ["Office", u.office],
               ["Phone", [u.phone, u.mobile].filter(Boolean).join(" / ")], ["Company", u.company], ["Employee ID", u.employee_id],
               ["Description", u.description], ["Created", fmtDate(u.when_created)], ["Last logon", fmtDate(u.last_logon)],

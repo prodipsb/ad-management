@@ -45,8 +45,19 @@ def plan_user(
         return (value or "").strip() or str(tattrs.get(key, "") or "").strip()
 
     ou = (inp.ou_dn or "").strip() or (t.ou_dn if t else "") or s.default_ou
-    if not ou:
-        errors.append("No OU given and no default OU configured.")
+    ou_problem = ""
+    if ou and "=" not in ou:  # a short name such as "Agents": accept it when it names exactly one OU
+        matches = [o["dn"] for o in d.list_ous() if o["name"].lower() == ou.lower()]
+        if len(matches) == 1:
+            ou = matches[0]
+        elif matches:
+            ou_problem = f"Several OUs are called '{ou}'. Enter the full path of the one you want: " + " | ".join(matches)
+        else:
+            ou_problem = f"There is no OU called '{ou}'. Enter the OU name or its full path (OU=...,DC=...)."
+    if ou_problem:
+        errors.append(ou_problem)
+    elif not ou:
+        errors.append("No OU given. Fill the OU column, or set 'Default OU for new users' in AD settings.")
     elif not dn_in_scope(ou, scopes):
         errors.append(f"OU is outside your allowed scope: {ou}")
     elif not d.ou_exists(ou):
@@ -55,17 +66,17 @@ def plan_user(
     display = inp.display_name.strip()
     sam = inp.sam.strip()
     if len(sam) > 20:
-        errors.append(f"Logon name '{sam}' is longer than 20 characters (AD limit).")
+        errors.append(f"Username '{sam}' is longer than 20 characters (AD limit).")
     if not sam:
-        errors.append("Logon name is empty.")
+        errors.append("Username is empty.")
     elif s.login_prefix and not sam.lower().startswith(s.login_prefix.lower()):
-        warnings.append(f"Logon name does not start with '{s.login_prefix}'.")
+        warnings.append(f"Username does not start with '{s.login_prefix}'.")
 
     if check_names:
         if display and d.attr_exists("displayName", display):
             errors.append(f"Display name '{display}' already exists in AD (re-run the check).")
         if sam and d.attr_exists("sAMAccountName", sam):
-            errors.append(f"Logon name '{sam}' already exists in AD (re-run the check).")
+            errors.append(f"Username '{sam}' already exists in AD (re-run the check).")
 
     if ou and not errors and d.cn_exists(ou, display):
         errors.append(f"An object named '{display}' already exists in {ou}.")
@@ -74,7 +85,7 @@ def plan_user(
     if sam and d.attr_exists("userPrincipalName", upn):
         errors.append(f"UPN '{upn}' already exists.")
 
-    mail = (inp.email or "").strip()
+    mail = (inp.email or "").strip() or (f"{sam}@{s.mail_domain}" if sam and s.mail_domain else "")
     if mail and d.attr_exists("mail", mail):
         errors.append(f"Email '{mail}' already exists.")
 
