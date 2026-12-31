@@ -99,7 +99,7 @@ every AD object (users, groups, computers), as AD itself requires; one AD search
 
 *Check only*: upload `FirstName, LastName, DisplayName` → download the result in the exact
 `AD-Login-Result.csv` format.
-*Check + create*: optional columns `OU, Email, Department, Title, Office, Phone, Mobile, Company, EmployeeID,
+*Check + Preview*: optional columns `OU, Email, Department, Title, Office, Phone, Mobile, Company, EmployeeID,
 Description, Groups (; separated), Template, Password`. Review and edit rows, run the check again, confirm.
 Each name is re-checked immediately before its account is created. Generated passwords can be downloaded
 **once** by the uploader (kept encrypted in Redis for 24 h).

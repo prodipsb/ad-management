@@ -15,6 +15,7 @@ from app.services import mailer, supervision, workflow
 from app.services.ad.base import DirectoryError, dn_in_scope, group_cn
 from app.services.ad.naming import NameResolver, NamingRules
 from app.services.audit import audit
+from app.services.provision_flow import writes_allowed
 from app.services.provisioning import ProvisionInput, plan_user
 
 router = APIRouter(prefix="/ad", tags=["active directory"])
@@ -240,6 +241,9 @@ def create_user(body: CreateUserIn, request: Request, domain_id: int | None = No
     if "ad.user.create_direct" not in user_permissions(actor):
         raise HTTPException(403, "You cannot create accounts directly. Submit it under Requests for approval.")
     s = domain_for(db, actor, domain_id)
+    blocked = writes_allowed(s)
+    if blocked:
+        raise HTTPException(409, blocked)
     template = db.get(UserTemplate, body.template_id) if body.template_id else None
     if body.template_id and not template:
         raise HTTPException(400, "Template not found.")

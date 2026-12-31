@@ -30,7 +30,8 @@ def test_filled_request_template_is_accepted_by_the_parser():
 
 
 def test_create_template_columns():
-    assert [c.value for c in _sheet("create")[1]] == ["FirstName", "LastName", "DisplayName", "OU", "Groups", "Supervisor"]
+    assert [c.value for c in _sheet("create")[1]] == ["FirstName", "LastName", "DisplayName", "EMP ID", "Employee Cell",
+                                                  "Skill", "Site", "OU", "Groups", "Supervisor"]
 
 
 def test_bulk_create_assigns_the_supervisor(db, ad, settings_row, monkeypatch):

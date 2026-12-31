@@ -8,8 +8,8 @@ from sqlalchemy.orm import Session
 from app.core.deps import client_ip, require, require_any, user_permissions
 from app.core.domains import domain_for
 from app.db import get_db
-from app.models import AppUser, PasswordResetLog, SupervisorAssignment
-from app.services import password_reset, supervision, workflow
+from app.models import AppUser, DirectoryUser, PasswordResetLog, SupervisorAssignment
+from app.services import password_reset, reports, supervision, workflow
 from app.services.ad import directory_for
 from app.services.ad.base import DirectoryError
 from app.services.audit import audit
@@ -126,6 +126,68 @@ def unassign(sam: str, request: Request, domain_id: int | None = None, db: Sessi
         raise HTTPException(e.status, e.message)
     audit(user, "supervisor.unassign", "user", sam, ip=client_ip(request))
     return {"ok": True}
+
+
+# ------------------------------------------------------------------ bulk assignment
+UNASSIGNED_LIMIT = 500
+
+
+def _without_supervisor(db: Session, domain_id: int, user: AppUser) -> list[DirectoryUser]:
+    """Enabled accounts in the synchronised directory (within the caller's OU scope) that have no supervisor."""
+    assigned = {sam.lower() for sam in db.scalars(select(SupervisorAssignment.employee_sam).where(
+        SupervisorAssignment.domain_id == domain_id, SupervisorAssignment.effective_to.is_(None)))}
+    q = select(DirectoryUser).where(DirectoryUser.domain_id == domain_id, DirectoryUser.deleted_at.is_(None),
+                                    DirectoryUser.enabled.is_(True)).order_by(DirectoryUser.display_name)
+    return [u for u in db.scalars(reports.scope_filter(q, user)) if u.sam.lower() not in assigned]
+
+
+@router.get("/unassigned")
+def unassigned(q: str = Query("", max_length=128), department: str | None = Query(None, max_length=256),
+               domain_id: int | None = None, db: Session = Depends(get_db),
+               user: AppUser = Depends(require("supervisor.manage"))):
+    s = domain_for(db, user, domain_id)
+    users = _without_supervisor(db, s.id, user)
+    departments = sorted({u.department for u in users}, key=str.lower)
+    needle = q.strip().lower()
+    if needle:
+        users = [u for u in users if needle in f"{u.display_name} {u.sam} {u.title} {u.dn}".lower()]
+    if department is not None:
+        users = [u for u in users if u.department == department]
+    return {"synced_at": reports.last_sync(db, s.id), "total": len(users), "departments": departments,
+            "rows": [{"sam": u.sam, "name": u.display_name, "department": u.department, "title": u.title}
+                     for u in users[:UNASSIGNED_LIMIT]]}
+
+
+class BulkAssignIn(BaseModel):
+    employee_sams: list[str] = Field(min_length=1, max_length=UNASSIGNED_LIMIT)
+    supervisor_id: int
+
+
+@router.post("/bulk")
+def assign_bulk(body: BulkAssignIn, request: Request, domain_id: int | None = None, db: Session = Depends(get_db),
+                user: AppUser = Depends(require("supervisor.manage"))):
+    """Gives a supervisor to people who have none. Existing assignments are never replaced here."""
+    s = domain_for(db, user, domain_id)
+    if body.supervisor_id not in {u.id for u in supervision.eligible(db, s.id)}:
+        raise HTTPException(422, "This user cannot be a supervisor in this domain.")
+    free = {u.sam.lower(): u for u in _without_supervisor(db, s.id, user)}
+    assigned, skipped = [], []
+    for sam in dict.fromkeys(x.strip().lower() for x in body.employee_sams):
+        emp = free.get(sam)
+        if not emp:
+            skipped.append({"sam": sam, "reason": "Not found, disabled, or already has a supervisor."})
+            continue
+        try:
+            supervision.assign(db, user, domain_id=s.id, employee_sam=emp.sam, supervisor_id=body.supervisor_id,
+                               employee_name=emp.display_name, employee_guid=emp.guid, note="Bulk assignment")
+            assigned.append(emp.sam)
+        except workflow.WorkflowError as e:  # checked before anything is written
+            skipped.append({"sam": emp.sam, "reason": e.message})
+    db.commit()
+    for sam in assigned:
+        audit(user, "supervisor.assign", "user", sam, {"supervisor_id": body.supervisor_id, "bulk": True},
+              ip=client_ip(request))
+    return {"assigned": len(assigned), "skipped": skipped}
 
 
 # ---------------------------------------------------------------------------

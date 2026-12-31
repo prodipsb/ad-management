@@ -192,7 +192,7 @@ function Get-WorkerConfig {
     $cfg = Import-PowerShellDataFile -Path $Path
     $defaults = @{
         PollTimeoutSec = 35; HeartbeatSec = 60; AllowInsecureHttp = $false; Server = ''
-        AllowedObjectClasses = @('inetOrgPerson'); RequiredSamPrefix = 'genex.'; MaxSamLength = 20
+        AllowedObjectClasses = @('inetOrgPerson'); RequiredSamPrefix = @('genex.', 'ent.genex.'); MaxSamLength = 20
         PrivilegedGroups = @(); TokenFile = ''; LogFile = ''
         CollectEvents = $false; EventSources = @(); EventPollSec = 60; EventBatchSize = 200; EventLookbackMinutes = 15
     }
@@ -244,8 +244,9 @@ function Assert-JobAllowed {
         }
         if ($p.object_class -notin @($Cfg.AllowedObjectClasses)) { throw "create_user: object class '$($p.object_class)' is not allowed here." }
         if ($p.sam.Length -gt $Cfg.MaxSamLength -or $p.sam -notmatch '^[A-Za-z0-9][A-Za-z0-9._-]*$') { throw 'create_user: invalid sAMAccountName.' }
-        if ($Cfg.RequiredSamPrefix -and -not $p.sam.StartsWith($Cfg.RequiredSamPrefix, [StringComparison]::OrdinalIgnoreCase)) {
-            throw "create_user: sAMAccountName must start with '$($Cfg.RequiredSamPrefix)'."
+        $prefixes = @($Cfg.RequiredSamPrefix | Where-Object { $_ })  # one string or a list
+        if ($prefixes -and -not ($prefixes | Where-Object { $p.sam.StartsWith($_, [StringComparison]::OrdinalIgnoreCase) })) {
+            throw "create_user: sAMAccountName must start with '$($prefixes -join "' or '")'."
         }
         if ($p.upn -notmatch '^[^@\s]+@[^@\s]+$') { throw 'create_user: invalid userPrincipalName.' }
         if ($p.cn.Length -gt 64 -or $p.cn -match '[\x00-\x1f]') { throw 'create_user: invalid CN.' }

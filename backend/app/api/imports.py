@@ -14,6 +14,7 @@ from app.db import get_db
 from app.models import AppUser, ImportJob, ImportRow
 from app.services import imports as svc
 from app.services.audit import audit
+from app.services.provision_flow import writes_allowed
 
 router = APIRouter(prefix="/imports", tags=["imports"])
 
@@ -215,10 +216,13 @@ async def execute(job_id: int, request: Request, db: Session = Depends(get_db),
         raise HTTPException(409, DIRECT_CREATE_OFF)
     j = await run_in_threadpool(_get_job, db, job_id, user)
     if j.mode != "create":
-        raise HTTPException(400, "This is a check-only import. Upload it again in Create mode to create users.")
+        raise HTTPException(400, "This is a check-only import. Upload it again in Check + Preview mode to create users.")
     if j.status != "validated":
         raise HTTPException(409, f"Job must be validated first (status is {j.status}).")
-    await run_in_threadpool(domain_for, db, user, j.domain_id)  # refuses a disabled domain
+    s = await run_in_threadpool(domain_for, db, user, j.domain_id)  # refuses a disabled domain
+    blocked = writes_allowed(s)
+    if blocked:
+        raise HTTPException(409, blocked)
     pending = await run_in_threadpool(lambda: db.scalar(select(func.count()).select_from(ImportRow).where(
         ImportRow.job_id == j.id, ImportRow.excluded.is_(False), ImportRow.state == "pending")))
     if pending:
@@ -235,7 +239,7 @@ def download_result(job_id: int, format: str = Query("csv", pattern="^(csv|xlsx)
                     user: AppUser = Depends(require_any("ad.import.check", "ad.import.create", "ad.import.view_all"))):
     j = _get_job(db, job_id, user)
     rows = db.scalars(select(ImportRow).where(ImportRow.job_id == j.id).order_by(ImportRow.row_no)).all()
-    cols, data = svc.result_table(j, rows)
+    cols, data = svc.excel_table(rows) if format == "xlsx" else svc.result_table(j, rows)
     base = f"AD-Login-Result-{j.id}"
     if format == "xlsx":
         return Response(svc.to_xlsx(cols, data), headers={"Content-Disposition": f'attachment; filename="{base}.xlsx"'},

@@ -20,7 +20,7 @@
     AllowedObjectClasses = @('inetOrgPerson')
 
     # sAMAccountName rules (the AD limit is 20 characters).
-    RequiredSamPrefix    = 'genex.'
+    RequiredSamPrefix    = @('genex.', 'ent.genex.')  # ent. is for the Enterprise skill
     MaxSamLength         = 20
 
     # Extra groups that must never be changed (the built-in administrative groups are always protected).

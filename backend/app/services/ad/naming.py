@@ -7,12 +7,15 @@ with three differences:
   * A name that yields an empty username is reported as Invalid Input instead of producing "genex.".
 """
 
+import copy
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from app.services.ad.base import AdUser, Directory
 
 _NON_ALNUM = re.compile(r"[^a-zA-Z0-9]")
+SAM_MAX_LEN = 20  # AD limit for sAMAccountName, prefix included
+ENTERPRISE_PREFIX = "ent."  # goes before the domain's login prefix for the Enterprise skill
 
 STATUS_AVAILABLE = "Available"
 STATUS_SUGGESTED = "Suggested"
@@ -82,6 +85,13 @@ class NameResolver:
         self._display_cache: dict[str, list[AdUser]] = {}
         self._login_cache: dict[str, set[str]] = {}
 
+    def with_extra_prefix(self, extra: str) -> "NameResolver":
+        """The same resolver with a longer username prefix. Reserved names and caches stay shared."""
+        prefix = extra + self.r.login_prefix
+        other = copy.copy(self)  # shallow on purpose
+        other.r = replace(self.r, login_prefix=prefix, max_len=max(1, min(self.r.max_len, SAM_MAX_LEN - len(prefix))))
+        return other
+
     # ---------- AD lookups (cached per prefix) ----------
     def ad_display_matches(self, name: str) -> list[AdUser]:
         key = name.lower()
@@ -145,8 +155,22 @@ class NameResolver:
                 return candidate
         return None
 
-    # ---------- One row, same output as the script ----------
-    def check(self, first: str, last: str, display: str, reserve: bool = True) -> tuple[dict, list[str]]:
+    # ---------- DisplayName and logon name with the same number ----------
+    def unique_pair(self, display: str, base: str) -> tuple[str, str] | None:
+        """First number (none, 1, 2, ...) that is free for both the display name and the logon name."""
+        taken_display, taken_login = self._ad_displays(display), self._ad_logins(base)
+        for i in range(min(self.r.display_max_suffix, self.r.login_max_suffix) + 1):
+            suffix = str(i) if i else ""
+            name = f"{display}{self.r.separator}{suffix}" if i else display
+            login = self.r.login_prefix + base[: max(1, self.r.max_len - len(suffix))] + suffix
+            if (name.lower() not in taken_display and name.lower() not in self.reserved_display
+                    and login.lower() not in taken_login and login.lower() not in self.reserved_login):
+                return name, login
+        return None
+
+    # ---------- One row, same output as the script unless paired ----------
+    def check(self, first: str, last: str, display: str, reserve: bool = True,
+              paired: bool = False) -> tuple[dict, list[str]]:
         first, last, display = (first or "").strip(), (last or "").strip(), (display or "").strip()
         res = {
             "FirstName": first,
@@ -170,21 +194,29 @@ class NameResolver:
 
         display_exists = self.display_exists_in_ad(display)
         res["DisplayNameExists"] = "Yes" if display_exists else "No"
-        suggested_display = self.unique_display(display)
+        pair = self.unique_pair(display, base) if paired else None
+        if paired:
+            suggested_display = pair[0] if pair else display
+        else:
+            suggested_display = self.unique_display(display)
         if suggested_display is None:
             res["Status"] = STATUS_NO_DISPLAY
             return res, ["No free display name up to the maximum suffix."]
         res["SuggestedDisplayName"] = suggested_display
         messages: list[str] = []
         if suggested_display != display:
-            messages.append(f"Display name already exists; suggested '{suggested_display}'.")
+            why = "Display name already exists" if display_exists else "Numbered to match the username"
+            messages.append(f"{why}; suggested '{suggested_display}'.")
 
         requested = self.r.login_prefix + base
         res["RequestedLogin"] = requested
         requested_taken = self.login_exists_in_ad(requested, base) or requested.lower() in self.reserved_login
         res["LogOnExists"] = "Yes" if requested_taken else "No"
 
-        suggested_login = self.unique_login(base)
+        if paired:
+            suggested_login = pair[1] if pair else None
+        else:
+            suggested_login = self.unique_login(base)
         if suggested_login is None:
             res["Status"] = STATUS_NO_LOGON
             return res, messages + ["No free username up to the maximum suffix."]
@@ -198,7 +230,8 @@ class NameResolver:
             res["Status"] = STATUS_AVAILABLE
         else:
             res["Status"] = STATUS_SUGGESTED
-            messages.append(f"Username already exists; suggested '{suggested_login}'.")
+            why = "Username already exists" if requested_taken else "Numbered to match the display name"
+            messages.append(f"{why}; suggested '{suggested_login}'.")
         return res, messages
 
 

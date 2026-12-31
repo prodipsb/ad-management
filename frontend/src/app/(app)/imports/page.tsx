@@ -61,7 +61,7 @@ export default function ImportsPage() {
               <div className="text-xs font-medium uppercase tracking-wide text-ink-500">Mode</div>
               {([
                 ["check", "Check only", "Same result as the PowerShell script: suggested display names and usernames, saved as AD-Login-Result.csv.", canCheck],
-                ["create", "Check + create", "Checks first, shows a preview you can fix, then creates the accounts when you confirm.", canCreate],
+                ["create", "Check + Preview", "Checks first and shows a preview you can fix. Accounts are created only when you confirm.", canCreate],
               ] as const).map(([value, title, desc, allowed]) =>
                 allowed ? (
                   <label key={value} className={cx("flex cursor-pointer gap-3 rounded-md border p-3", mode === value ? "border-brand-500 bg-brand-50" : "border-ink-200")}>
@@ -83,7 +83,8 @@ export default function ImportsPage() {
               </button>
               <input ref={input} type="file" accept=".csv,.xlsx" className="hidden" onChange={(e) => setFile(e.target.files?.[0] || null)} />
               <div className="flex flex-wrap items-center gap-3 text-xs text-ink-500">
-                Required columns: <code>FirstName</code>, <code>LastName</code>, <code>DisplayName</code>.
+                <span>Required columns: <code>FirstName</code>, <code>LastName</code>, <code>DisplayName</code>.
+                  Optional: <code>EMP ID</code>, <code>Employee Cell</code>, <code>Skill</code>, <code>Site</code>.</span>
               </div>
               <TemplateButton mode={mode} />
               {upload.error && <Alert>{(upload.error as Error).message}</Alert>}
@@ -108,7 +109,7 @@ export default function ImportsPage() {
                 <tr key={j.id} className="hover:bg-ink-50">
                   <td className={td}>{j.id}</td>
                   <td className={td}><Link className="font-medium text-brand-700 hover:underline" href={`/imports/${j.id}`}>{j.file_name}</Link></td>
-                  <td className={td}>{j.mode === "create" ? "Create" : "Check"}</td>
+                  <td className={td}>{j.mode === "create" ? "Preview" : "Check"}</td>
                   <td className={td}>{j.total}</td>
                   <td className={td}>
                     <span className="text-emerald-700">{j.ok_count}</span> / <span className="text-amber-700">{j.warn_count}</span> /{" "}

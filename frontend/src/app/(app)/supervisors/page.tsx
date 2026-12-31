@@ -2,6 +2,7 @@
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
+import BulkSupervisor from "@/components/BulkSupervisor";
 import { Alert, Button, Card, Empty, Field, Input, PageHeader, Select, Spinner, Table, td, th } from "@/components/ui";
 import { api, fmtDate } from "@/lib/api";
 import { useCan, useMe } from "@/lib/auth";
@@ -48,6 +49,7 @@ export default function SupervisorsPage() {
           <p className="mt-2 text-xs text-ink-500">The employee must exist in AD. Reassigning closes the previous assignment and keeps it in the history.</p>
         </Card>
       )}
+      {manage && <BulkSupervisor candidates={cands.data ?? []} />}
       <div className="grid gap-4 lg:grid-cols-2">
         <Card title="Employees of a supervisor">
           {manage && (

@@ -22,8 +22,15 @@ from app.models import AppUser, ImportJob, ImportRow, UserTemplate
 from app.services import supervision
 from app.services.ad import load_ad_settings, open_directory
 from app.services.ad.base import DirectoryError
-from app.services.ad.naming import RESULT_COLUMNS, NameResolver, NamingRules, row_state
+from app.services.ad.naming import (
+    ENTERPRISE_PREFIX,
+    RESULT_COLUMNS,
+    NameResolver,
+    NamingRules,
+    row_state,
+)
 from app.services.audit import audit
+from app.services.provision_flow import writes_allowed
 from app.services.provisioning import ProvisionInput, plan_user
 from app.services.workflow import WorkflowError
 
@@ -45,7 +52,14 @@ CREATE_COLUMNS = [
     "Supervisor",
     "Template",
     "Password",
+    "Skill",
+    "Site",
 ]
+SKILLS = ["121 (Mass)", "Digital (Live Chat)", "Team of Expert", "RM", "Alo-GPFI", "Enterprise"]
+SITES = ["CTG", "DHK"]
+ENTERPRISE_SKILL = "Enterprise"
+# column in our data -> header used in the Excel template and the result file
+STAFF_HEADERS = {"EmployeeID": "EMP ID", "Mobile": "Employee Cell", "Skill": "Skill", "Site": "Site"}
 ALIASES = {
     "FirstName": ["firstname", "givenname", "first"],
     "LastName": ["lastname", "surname", "sn", "last"],
@@ -56,13 +70,15 @@ ALIASES = {
     "Title": ["title", "jobtitle", "designation"],
     "Office": ["office"],
     "Phone": ["phone", "telephone", "telephonenumber"],
-    "Mobile": ["mobile", "mobilephone", "cell"],
+    "Mobile": ["mobile", "mobilephone", "cell", "employeecell"],
     "Company": ["company"],
     "EmployeeID": ["employeeid", "empid", "employeeno", "employeenumber"],
     "Description": ["description"],
     "Groups": ["groups", "group", "memberof"],
     "Template": ["template"],
     "Password": ["password"],
+    "Skill": ["skill"],
+    "Site": ["site"],
     "Team": ["team"],
     "EmployeeType": ["employeetype", "type", "emptype"],
     "Supervisor": ["supervisor", "supervisorusername", "manager"],
@@ -139,6 +155,27 @@ def parse_upload(content: bytes, filename: str, required: list[str] | None = Non
     return rows
 
 
+def _canonical(value: str, allowed: list[str]) -> str | None:
+    """The allowed value written the official way, ignoring case and extra spaces. None if not allowed."""
+    key = " ".join(value.split()).lower()
+    return next((a for a in allowed if a.lower() == key), None)
+
+
+def _staff_errors(raw: dict) -> list[str]:
+    """Format checks for the staff columns. Each one is optional; an empty value is accepted."""
+    errors = []
+    emp, cell, skill, site = (raw.get(k, "") for k in STAFF_HEADERS)
+    if emp and not re.fullmatch(r"[0-9]{1,16}", emp):
+        errors.append(f"EMP ID must be digits only (got '{emp}').")
+    if cell and not re.fullmatch(r"8801[0-9]{9}", cell):
+        errors.append(f"Employee Cell must look like 8801790095785 (got '{cell}').")
+    if skill and not _canonical(skill, SKILLS):
+        errors.append(f"Unknown Skill '{skill}'. Use one of: {', '.join(SKILLS)}.")
+    if site and not _canonical(site, SITES):
+        errors.append(f"Unknown Site '{site}'. Use one of: {', '.join(SITES)}.")
+    return errors
+
+
 def _input_from_raw(raw: dict, display: str, sam: str, templates: dict, password: str = "") -> ProvisionInput:
     tname = raw.get("Template", "")
     return ProvisionInput(
@@ -149,9 +186,10 @@ def _input_from_raw(raw: dict, display: str, sam: str, templates: dict, password
         ou_dn=raw.get("OU", ""),
         template=templates.get(tname.lower()) if tname else None,
         email=raw.get("Email", ""),
-        department=raw.get("Department", ""),
+        # Skill is the service the user provides, Site is where they sit. An explicit column wins.
+        department=raw.get("Department", "") or _canonical(raw.get("Skill", ""), SKILLS) or "",
         title=raw.get("Title", ""),
-        office=raw.get("Office", ""),
+        office=raw.get("Office", "") or _canonical(raw.get("Site", ""), SITES) or "",
         phone=raw.get("Phone", ""),
         mobile=raw.get("Mobile", ""),
         company=raw.get("Company", ""),
@@ -186,6 +224,7 @@ def validate_job(job_id: int) -> None:
         d = open_directory(s)
         try:
             resolver = NameResolver(d, rules)
+            enterprise = resolver.with_extra_prefix(ENTERPRISE_PREFIX)
             seen_mail: dict[str, int] = {}
             seen_emp: dict[str, int] = {}
             for r in rows:
@@ -196,8 +235,16 @@ def validate_job(job_id: int) -> None:
                     job.processed += 1
                     continue
                 raw = r.raw
-                result, messages = resolver.check(raw.get("FirstName", ""), raw.get("LastName", ""), raw.get("DisplayName", ""))
+                is_enterprise = _canonical(raw.get("Skill", ""), SKILLS) == ENTERPRISE_SKILL
+                names = enterprise if is_enterprise else resolver
+                field_errors = _staff_errors(raw)
+                # a row with a bad field must not reserve a name that a good row could use
+                result, messages = names.check(raw.get("FirstName", ""), raw.get("LastName", ""),
+                                               raw.get("DisplayName", ""), reserve=not field_errors, paired=True)
                 state = row_state(result)
+                if field_errors:
+                    messages += field_errors
+                    state = "error"
 
                 if job.mode == "create" and state != "error":
                     tname = raw.get("Template", "")
@@ -275,6 +322,13 @@ def execute_job(job_id: int) -> None:
             job.message = "You are not allowed to create accounts directly. Upload the file under Requests."
             db.commit()
             return
+        s = load_ad_settings(db, job.domain_id)
+        blocked = writes_allowed(s)  # re-checked here: validation may have been withdrawn since queuing
+        if blocked:
+            job.status = "failed"
+            job.message = blocked
+            db.commit()
+            return
         scopes = user_ou_scopes(user) if user else []
         job.status = "executing"
         job.started_at = utcnow()
@@ -282,7 +336,6 @@ def execute_job(job_id: int) -> None:
         job.created_count = job.failed_count = 0
         db.commit()
 
-        s = load_ad_settings(db, job.domain_id)
         templates = {t.name.lower(): t for t in db.scalars(select(UserTemplate))}
         rows = db.scalars(
             select(ImportRow)
@@ -380,6 +433,9 @@ def _safe(v) -> str:
 
 def result_table(job: ImportJob, rows: list[ImportRow]) -> tuple[list[str], list[list[str]]]:
     cols = list(RESULT_COLUMNS)
+    # added only when the file had them, so older files still give the script's exact layout
+    staff = [k for k in STAFF_HEADERS if any(r.raw.get(k) for r in rows)]
+    cols += [STAFF_HEADERS[k] for k in staff]
     if job.mode == "create":
         cols += ["OU", "UPN", "Messages", "CreateResult", "CreateMessage", "DistinguishedName"]
     out = []
@@ -389,7 +445,7 @@ def result_table(job: ImportJob, rows: list[ImportRow]) -> tuple[list[str], list
             res.setdefault(k, r.raw.get(k, ""))
         if r.excluded:
             res["Status"] = "Excluded"
-        line = [res.get(c, "") for c in RESULT_COLUMNS]
+        line = [res.get(c, "") for c in RESULT_COLUMNS] + [r.raw.get(k, "") for k in staff]
         if job.mode == "create":
             line += [
                 res.get("OU", ""),
@@ -401,6 +457,31 @@ def result_table(job: ImportJob, rows: list[ImportRow]) -> tuple[list[str], list
             ]
         out.append([_safe(v) for v in line])
     return cols, out
+
+
+# Excel download: header -> key in the row's check result, or in the uploaded row for Skill and Site
+EXCEL_COLUMNS = {
+    "Display Name": "DisplayName",
+    "Suggested Display Name": "SuggestedDisplayName",
+    "Requested Username": "RequestedLogin",
+    "Suggested Username": "SuggestedLogin",
+    "Status": "Status",
+    "Display Name Exists": "DisplayNameExists",
+    "Username Exists": "LogOnExists",
+    "Skill": "Skill",
+    "Site": "Site",
+}
+
+
+def excel_table(rows: list[ImportRow]) -> tuple[list[str], list[list[str]]]:
+    """The short, readable layout. The CSV keeps the full script-compatible one (result_table)."""
+    out = []
+    for r in rows:
+        values = {**r.raw, **(r.result or {})}
+        if r.excluded:
+            values["Status"] = "Excluded"
+        out.append([_safe(values.get(key, "")) for key in EXCEL_COLUMNS.values()])
+    return list(EXCEL_COLUMNS), out
 
 
 def to_csv(cols: list[str], rows: list[list[str]]) -> bytes:
@@ -431,7 +512,7 @@ def template_file(mode: str, fmt: str) -> tuple[bytes, str, str]:
     if mode == "request":
         cols, name = list(dict.fromkeys([*WORKFLOW_REQUIRED, *WORKFLOW_COLUMNS])), "ad-request-template"
     else:
-        cols = list(REQUIRED) + (["OU", "Groups", "Supervisor"] if mode == "create" else [])
+        cols = [*REQUIRED, *STAFF_HEADERS.values(), *(["OU", "Groups", "Supervisor"] if mode == "create" else [])]
         name = f"ad-import-template-{mode}"
     if fmt == "xlsx":
         return (_empty_xlsx(cols), f"{name}.xlsx",

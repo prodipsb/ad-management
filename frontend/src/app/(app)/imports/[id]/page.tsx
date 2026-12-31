@@ -20,7 +20,9 @@ type Row = {
   messages: string[]; excluded: boolean; create_status: string | null; create_message: string | null; ad_dn: string | null;
 };
 
-const EDIT_FIELDS = ["FirstName", "LastName", "DisplayName", "OU", "Email", "Department", "Title", "Office", "Phone", "Mobile", "Company", "EmployeeID", "Description", "Groups", "Supervisor", "Template"];
+const CHECK_FIELDS = ["FirstName", "LastName", "DisplayName", "EmployeeID", "Mobile", "Skill", "Site"];
+const EDIT_FIELDS = [...CHECK_FIELDS, "OU", "Email", "Department", "Title", "Office", "Phone", "Company", "Description", "Groups", "Supervisor", "Template"];
+const LABELS: Record<string, string> = { EmployeeID: "EMP ID", Mobile: "Employee Cell" };
 
 function Changed({ from, to }: { from?: string; to?: string }) {
   if (!to) return <span className="text-ink-400">—</span>;
@@ -81,7 +83,7 @@ export default function ImportJobPage() {
     <>
       <PageHeader
         title={j.file_name}
-        subtitle={<>Import #{j.id} · {isCreate ? "Check + create" : "Check only"} · by {j.uploaded_by} · {fmtDate(j.created_at)}</>}
+        subtitle={<>Import #{j.id} · {isCreate ? "Check + Preview" : "Check only"} · by {j.uploaded_by} · {fmtDate(j.created_at)}</>}
         actions={
           <>
             <Link href="/imports" className="text-sm text-brand-700 hover:underline">All imports</Link>
@@ -141,7 +143,6 @@ export default function ImportJobPage() {
             <option value="warn">Changed</option>
             <option value="error">Errors</option>
             <option value="pending">Not checked</option>
-            <option value="excluded">Excluded</option>
           </Select>
         }
       >
@@ -149,11 +150,10 @@ export default function ImportJobPage() {
           <Table>
             <thead>
               <tr>
-                <th className={th}>#</th><th className={th}>State</th><th className={th}>Name</th>
+                <th className={th}>#</th><th className={th}>State</th><th className={th}>Requested display name</th>
                 <th className={th}>Suggested display name</th><th className={th}>Requested username</th><th className={th}>Suggested username</th>
                 <th className={th}>Status</th><th className={th}>Notes</th>
-                {isCreate && <th className={th}>Result</th>}
-                {editable && <th className={th}></th>}
+                {(isCreate || editable) && <th className={th}>Action</th>}
               </tr>
             </thead>
             <tbody>
@@ -173,21 +173,16 @@ export default function ImportJobPage() {
                     {r.messages.map((m, i) => <div key={i}>{m}</div>)}
                     {isCreate && r.result.OU && <div className="truncate text-ink-400" title={r.result.OU}>→ {r.result.OU}</div>}
                   </td>
-                  {isCreate && (
+                  {(isCreate || editable) && (
                     <td className={td + " max-w-[240px] text-xs"}>
                       {r.create_status === "created" && <Badge tone="green">Created</Badge>}
                       {r.create_status === "failed" && <><Badge tone="red">Failed</Badge><div className="mt-1 text-red-700">{r.create_message}</div></>}
-                    </td>
-                  )}
-                  {editable && (
-                    <td className={td + " whitespace-nowrap"}>
-                      <button className="mr-2 text-ink-500 hover:text-brand-700" title="Edit row"
-                        onClick={() => { setEditing(r); setDraft(Object.fromEntries(EDIT_FIELDS.map((k) => [k, r.raw[k] || ""]))); }}>
-                        <Pencil className="h-3.5 w-3.5" />
-                      </button>
-                      <button className="text-xs text-ink-500 hover:text-brand-700" onClick={() => patch.mutate({ row: r.id, body: { excluded: !r.excluded } })}>
-                        {r.excluded ? "Include" : "Exclude"}
-                      </button>
+                      {editable && (
+                        <button className="text-ink-500 hover:text-brand-700" title="Edit row"
+                          onClick={() => { setEditing(r); setDraft(Object.fromEntries(EDIT_FIELDS.map((k) => [k, r.raw[k] || ""]))); }}>
+                          <Pencil className="h-3.5 w-3.5" />
+                        </button>
+                      )}
                     </td>
                   )}
                 </tr>
@@ -203,8 +198,8 @@ export default function ImportJobPage() {
           <Button loading={patch.isPending} onClick={() => editing && patch.mutate({ row: editing.id, body: { raw: draft } })}>Save</Button>
         </>}>
         <div className="grid gap-3 sm:grid-cols-2">
-          {EDIT_FIELDS.filter((k) => isCreate || ["FirstName", "LastName", "DisplayName"].includes(k)).map((k) => (
-            <Field key={k} label={k}><Input value={draft[k] || ""} onChange={(e) => setDraft((d) => ({ ...d, [k]: e.target.value }))} /></Field>
+          {(isCreate ? EDIT_FIELDS : CHECK_FIELDS).map((k) => (
+            <Field key={k} label={LABELS[k] || k}><Input value={draft[k] || ""} onChange={(e) => setDraft((d) => ({ ...d, [k]: e.target.value }))} /></Field>
           ))}
         </div>
         {patch.error && <div className="mt-3"><Alert>{(patch.error as Error).message}</Alert></div>}
@@ -217,8 +212,9 @@ export default function ImportJobPage() {
         </>}>
         <div className="space-y-2 text-sm text-ink-700">
           <p><b>{j.eligible}</b> accounts will be created using the suggested display names and usernames.</p>
-          <p>Rows with errors or marked excluded are skipped. Every name is checked again just before it is created.</p>
+          <p>Rows with errors are skipped. Every name is checked again just before it is created.</p>
           <p>Generated passwords can be downloaded <b>once</b> after the run (kept for 24 hours).</p>
+          {act.error && <Alert>{(act.error as Error).message}</Alert>}
         </div>
       </Modal>
     </>

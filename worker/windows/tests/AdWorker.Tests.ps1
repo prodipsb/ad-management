@@ -115,6 +115,11 @@ Describe 'configuration' {
 Describe 'job validation (runs before any AD cmdlet)' {
     . {
         It 'accepts a well-formed create_user' { { Assert-JobAllowed (NewJob) $Cfg } | Should -Not -Throw }
+        It 'accepts the Enterprise prefix' {
+            { Assert-JobAllowed (NewJob @{ sam = 'ent.genex.emp1' }) $Cfg } | Should -Throw '*must start with*'
+            $both = $Cfg.Clone(); $both.RequiredSamPrefix = @('genex.', 'ent.genex.')
+            { Assert-JobAllowed (NewJob @{ sam = 'ent.genex.emp1' }) $both } | Should -Not -Throw
+        }
         It 'rejects unknown operations' {
             $j = NewJob; $j.op = 'delete_user'
             { Assert-JobAllowed $j $Cfg } | Should -Throw '*not allowed*'

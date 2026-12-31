@@ -4,6 +4,7 @@ from dataclasses import dataclass, field
 
 from app.models import AdSettings, UserTemplate
 from app.services.ad.base import Directory, NewUser, dn_in_scope
+from app.services.ad.naming import ENTERPRISE_PREFIX
 
 
 @dataclass
@@ -69,7 +70,8 @@ def plan_user(
         errors.append(f"Username '{sam}' is longer than 20 characters (AD limit).")
     if not sam:
         errors.append("Username is empty.")
-    elif s.login_prefix and not sam.lower().startswith(s.login_prefix.lower()):
+    elif s.login_prefix and not sam.lower().startswith(
+            (s.login_prefix.lower(), (ENTERPRISE_PREFIX + s.login_prefix).lower())):
         warnings.append(f"Username does not start with '{s.login_prefix}'.")
 
     if check_names:
